@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime
 from urllib.parse import parse_qsl
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Body, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 import accounts
@@ -438,6 +438,67 @@ def api_nexora(x_init_data: str = Header(default="")):
     """Nexora ofisi: har bir agent nima qilyapti (jonli)."""
     require_owner(x_init_data)
     return JSONResponse(_jsonable(_nexora_fetch()))
+
+
+# ---------- Agentlik (Railway'dagi Claude) uchun boshqaruv kirishi ----------
+# Founder qarori (29.11): agentlik Jarvis'ni 24/7 kuzatadi va qoidalarini o'zi tuzatadi. Kalit: /kuzatuv kaliti.
+# Profil: X-Account sarlavhasi (main | toy). Agentlik faqat "🤖" (Jarvis o'zi topgan) va "🏢" (agentlik
+# qo'shgan) qoidalarni o'chira oladi; egasining o'z ko'rsatmalari va kod o'zgarmaydi.
+AGENCY_PREFIX = "🏢 "
+MAX_AGENCY_RULES = 15
+
+
+def _agent_key(key):
+    if not audit.key_ok(key):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def _rules():
+    return [{"n": i, "text": x, "by": "agency" if x.startswith(AGENCY_PREFIX) else
+             "jarvis" if x.startswith(selfheal.AUTO_PREFIX) else "owner"} for i, x in enumerate(brain.get_lessons())]
+
+
+@router.get("/agent/{key}/status")
+def agent_status(key: str):
+    _agent_key(key)
+    r = _resp()
+    st = r.status() if r is not None else None
+    return JSONResponse(_jsonable({"account": accounts.current(), "accounts": accounts.ALL, "status": st,
+                                   "rules": _rules(), "selfheal": selfheal.view()}))
+
+
+@router.post("/agent/{key}/rule")
+def agent_rule_add(key: str, body: dict = Body(default={})):
+    _agent_key(key)
+    text = " ".join(str(body.get("text") or "").split())[:220]
+    if len(text) < 12:
+        raise HTTPException(status_code=400, detail="Qoida juda qisqa")
+    if selfheal.bad_rule(text):
+        raise HTTPException(status_code=400, detail="Egasining qaroriga zid: komentda narx yozilmaydi")
+    if any(selfheal._similar(text, x) for x in brain.get_lessons()):
+        return JSONResponse({"ok": False, "reason": "o'xshash qoida bor", "rules": _rules()})
+    brain.add_lesson(AGENCY_PREFIX + text)
+    mine = [x for x in _rules() if x["by"] == "agency"]
+    while len(mine) > MAX_AGENCY_RULES:
+        brain.delete_lesson(mine[0]["n"])
+        mine = [x for x in _rules() if x["by"] == "agency"]
+    brain.log_entry(f"Agentlik qoida qo'shdi: {text[:120]}")
+    audit.record("agency", action="rule_add", rule=text)
+    return JSONResponse({"ok": True, "rules": _rules()})
+
+
+@router.delete("/agent/{key}/rule/{n}")
+def agent_rule_delete(key: str, n: int):
+    _agent_key(key)
+    rules = _rules()
+    if not 0 <= n < len(rules):
+        raise HTTPException(status_code=404, detail="Bunday qoida yo'q")
+    if rules[n]["by"] == "owner":
+        raise HTTPException(status_code=403, detail="Egasining ko'rsatmasini faqat egasi o'chiradi")
+    removed = brain.delete_lesson(n)
+    brain.log_entry(f"Agentlik qoidani o'chirdi: {str(removed)[:120]}")
+    audit.record("agency", action="rule_delete", rule=str(removed))
+    return JSONResponse({"ok": True, "rules": _rules()})
 
 
 @router.get("/api/selfheal")

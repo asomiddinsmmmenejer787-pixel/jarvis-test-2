@@ -51,8 +51,8 @@ def _seed_from_main():
         return {}
     if not isinstance(main, dict):
         return {}
-    # Jarvis o'zi topgan ("🤖") qoidalar asosiy sahifa javoblaridan chiqqan, mahsulotga bog'liq bo'lishi mumkin
-    lessons = [x for x in (main.get("lessons") or []) if not str(x).startswith("🤖")]
+    # Jarvis o'zi topgan ("🤖") qoidalar asosiy sahifa javoblaridan chiqqan, mahsulotga bog'liq bo'lishi mumkin (agentlik "🏢" qoidalari ham har profilga alohida)
+    lessons = [x for x in (main.get("lessons") or []) if not str(x).startswith(("🤖", "🏢"))]
     return {"shop": dict(main.get("shop") or {}), "lessons": lessons}
 
 
