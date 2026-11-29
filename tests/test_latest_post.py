@@ -34,6 +34,16 @@ def main():
                                                       "task": "Komentga: video 1-dekabrda chiqadi deb yoz"}]}, object())
     assert catalog.get_post_info("c1")["task"] and not catalog.get_post_info("o1")["task"], lines
     assert auto_reply.latest_post_id(OWN + COLLAB) == "c1"
+    # 29.11: "oxirgi postdagi javoblarda qo'zichoq..." umumiy qoida bo'lmaydi, o'sha paytdagi postga yoziladi
+    n0 = len(brain.get_lessons())
+    brain.apply({"reply": "ok", "lesson": "Oxirgi postdagi javoblarda qo'zichoqni himoya qilish haqida savol ber",
+                 "actions": []}, object())
+    assert len(brain.get_lessons()) == n0 and "zichoq" in catalog.get_post_info("c1")["task"]
+    assert "Komentga: video" in catalog.get_post_info("c1")["task"]          # oldingisi saqlandi
+    import selfheal
+    assert selfheal.add_rule("Oxirgi postdagi javoblarda bo'rilar haqida gapirma") is None
+    brain.add_lesson("Oxirgi postdagi har bir javobda qo'zichoq haqida so'ra")
+    assert "bitta aniq post uchun" in brain.lessons_block()
     print("✅ Oxirgi post collab video bo'lsa ham to'g'ri tanlanadi; qo'zichoqlar posti bilan adashmaydi")
 
 

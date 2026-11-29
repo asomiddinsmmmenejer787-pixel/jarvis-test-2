@@ -227,8 +227,8 @@ def purge_bad_rules():
 def add_rule(text):
     """Avto-qoida qo'shadi (o'xshashi bo'lsa qo'shmaydi). Qaytaradi: qo'shilgan matn yoki None."""
     text = re.sub(r"\s+", " ", str(text or "")).strip().strip('"«»')[:220]
-    if len(text) < 12 or bad_rule(text):
-        return None
+    if len(text) < 12 or bad_rule(text) or brain.POST_REF_RE.search(text):
+        return None   # 29.11: "oxirgi postdagi ..." qoida keyingi postga o'tib ketadi - umumiy qoida bo'lmaydi
     if any(_similar(text, x) for x in brain.get_lessons()):
         return None
     brain.add_lesson(AUTO_PREFIX + text)

@@ -66,7 +66,9 @@ def lessons_block():
         return ""
     return ("EGASINING KO'RSATMALARI (doim amal qil; xavfsizlik qoidalari, narxni ochiq yozmaslik va "
             "FAKTLARdan tashqari ma'lumot to'qimaslik baribir saqlanadi):\n"
-            + "\n".join(f"- {x}" for x in lessons))
+            + "\n".join(f"- {x}" + (" (DIQQAT: bu ko'rsatma bitta aniq post uchun yozilgan; postning FAKTLARI va "
+                                      "mavzusi unga mos kelmasa, bu postda amal qilma)" if POST_REF_RE.search(x) else "")
+                         for x in lessons))
 
 
 # ---------- jurnal ----------
@@ -206,6 +208,8 @@ Javob faqat JSON:
 
 
 _LINK_RE = re.compile(r"instagram\.com/(?:[\w.]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
+
+POST_REF_RE = re.compile(r"\b(oxirgi|so'nggi|songgi|shu|bu|yangi)\s+(post|video|reels?)\w*", re.I)
 
 _POSTS = {"acc": None, "t": 0.0, "n": 0, "posts": []}
 _POSTS_LOCK = threading.Lock()
@@ -396,6 +400,13 @@ def apply(res, responder, chat=None):
     """think() natijasini bajaradi. (egasiga matn qatorlari, qayta tekshiriladigan postlar soni yoki None)."""
     lines = [res.get("reply") or "Tushundim."]
     recheck = None
+    # 29.11: "Oxirgi postdagi javoblarda qo'zichoq..." umumiy qoida bo'lib saqlangan, yangi (ism) post chiqqach
+    # "oxirgi post" boshqa postga aylanib, qo'zichoq savoli ism postiga yozilgan. Aniq postga ishora qilgan
+    # qoida endi O'SHA paytdagi postga bog'lanadi (post_task), umumiy ro'yxatga tushmaydi.
+    if res.get("lesson") and POST_REF_RE.search(res["lesson"]) and not any(
+            a.get("type") == "post_task" for a in res.get("actions") or []):
+        res.setdefault("actions", []).append({"type": "post_task", "post": 1, "task": res["lesson"], "_merge": True})
+        res["lesson"] = ""
     if res.get("lesson"):
         try:
             add_lesson(res["lesson"])
@@ -450,6 +461,9 @@ def apply(res, responder, chat=None):
                               else "⛔ Bu postga faqat komentda javob, direktga yozilmaydi: ") + where)
                 log_entry(f"Post {p['id']} direkt: {'yoqildi' if act['on'] else 'ochirildi'}")
             elif t == "post_task":
+                if act.get("_merge"):
+                    prev = catalog.get_post_info(p["id"])["task"]
+                    act["task"] = (prev + " " + act["task"]).strip()[:500] if prev and act["task"] not in prev else (prev or act["task"])
                 catalog.set_task(p["id"], act["task"])
                 lines.append((f"📝 Shu post komentlariga endi shunday javob beraman: {act['task']}\n"
                               if act["task"] else "🗑 Shu postdagi alohida ko'rsatma o'chirildi: ") + where)
