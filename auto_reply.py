@@ -994,10 +994,11 @@ class CommentResponder:
         self.last_run = stats
 
         recent_posts = ig.get_recent_posts(posts_to_check) or []
-        latest_id = latest_post_id(recent_posts)
         own_ids = {str(p.get("id")) for p in recent_posts}
         self._recent_ids = [str(p.get("id")) for p in recent_posts]   # qorovul shu postlarni qayta o'qitadi
         collab = [p for p in self._collab_posts() if str(p.get("id")) not in own_ids]
+        # 29.11: eng yangi post collab video bo'lishi mumkin - "oxirgi post" ikkalasidan aniqlanadi
+        latest_id = latest_post_id(recent_posts + collab)
         if collab:
             stats["collab"] = len(collab)
         older = [] if n_posts else self._older_posts(own_ids | {str(p.get("id")) for p in collab})

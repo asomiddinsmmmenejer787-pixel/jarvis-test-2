@@ -204,6 +204,45 @@ Javob faqat JSON:
 
 _LINK_RE = re.compile(r"instagram\.com/(?:[\w.]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
 
+_POSTS = {"acc": None, "t": 0.0, "n": 0, "posts": []}
+_POSTS_LOCK = threading.Lock()
+
+
+def recent_posts(n=15):
+    """29.11: o'z postlarimiz + collab postlar, VAQT bo'yicha (1 = eng yangi). Oldin collab video ro'yxatda yo'q
+    edi: eng oxirgi post collab bo'lsa, Jarvis "oxirgi post" deb undan oldingisini (qo'zichoqlar) tanlardi.
+    Egasiga ko'rsatilgan ro'yxat va bajarilgan harakat bir xil ro'yxatdan olinishi uchun 2 daqiqa saqlanadi."""
+    acc = accounts.current()
+    with _POSTS_LOCK:
+        c = _POSTS
+        if c["acc"] == acc and time.time() - c["t"] < 120 and c["n"] >= n:
+            return list(c["posts"][:n])
+    own = ig.get_recent_posts(max(n, 15)) or []
+    try:
+        collab = ig.get_collab_posts(10) or []
+    except ig.InstagramError as e:
+        if e.fatal:
+            raise
+        collab = []
+    ids = {str(p.get("id")) for p in own}
+    merged = [p for p in own if p.get("id")] + [
+        {**p, "_collab": (p.get("username") or "?").lower()} for p in collab
+        if p.get("id") and str(p["id"]) not in ids]
+    merged.sort(key=lambda p: str(p.get("timestamp") or ""), reverse=True)
+    with _POSTS_LOCK:
+        _POSTS.update(acc=acc, t=time.time(), n=max(n, 15), posts=merged)
+    return merged[:n]
+
+
+def post_label(p):
+    """Ro'yxatdagi post yonidagi belgi: kimning posti, unga kim javob beradi."""
+    who = p.get("_collab")
+    if not who:
+        return ""
+    if who in accounts.other_connected_usernames():
+        return f" [COLLAB, @{who} joylagan: komentlariga o'sha profil javob beradi]"
+    return f" [COLLAB VIDEO, @{who} joylagan]"
+
 
 def find_linked_post(text):
     """Egasi yuborgan havola bizning so'nggi postlarimizdan biriga tegishli bo'lsa, o'sha post."""
@@ -211,7 +250,7 @@ def find_linked_post(text):
     if not codes:
         return None
     try:
-        posts = ig.get_recent_posts(50)
+        posts = recent_posts(50)
     except ig.InstagramError as e:
         if e.fatal:
             raise
@@ -328,7 +367,7 @@ def build_context(responder, chat, memory):
         st.append(stock_text)
     last_post = ""
     try:
-        posts = ig.get_recent_posts(10)
+        posts = recent_posts(10)
         if posts:
             rows = []
             for i, p in enumerate(posts, 1):
@@ -337,6 +376,7 @@ def build_context(responder, chat, memory):
                 off += " [DIREKTGA YOZILMAYDI]" if catalog.is_dm_off(p.get("id")) else ""
                 task = catalog.get_post_info(p.get("id"))["task"]
                 off += f" [SHU POST KO'RSATMASI: {task[:150]}]" if task else ""
+                off += post_label(p)
                 rows.append(f"{i}. {catalog._post_time(p)}, {p.get('comments_count', 0)} komment{off}: {cap}")
             last_post = "OXIRGI POSTLAR (1 = eng yangi):\n" + "\n".join(rows)
     except ig.InstagramError as e:
@@ -389,7 +429,7 @@ def apply(res, responder, chat=None):
         elif t.startswith("post_"):
             p = act.get("media")
             if p is None:
-                posts = ig.get_recent_posts(15)
+                posts = recent_posts(15)
                 if act["post"] > len(posts):
                     lines.append("⚠️ Bunday post topilmadi. Post havolasini yuboring.")
                     continue
