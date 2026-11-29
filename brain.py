@@ -174,6 +174,9 @@ TURLAR (kind):
        ... deb yoz", "tanlov postida ... eslat" desa, task'ga uning ko'rsatmasini aniq, o'z so'zlari bilan
        yoz (masalan "Komentga: g'olib 1-dekabr kuni aniqlanadi deb javob ber"). Bu holatda lesson BO'SH
        qoladi (lesson hamma postlarga tegishli). "task": "" = shu postdagi ko'rsatmani o'chirish.
+       QAT'IY: ko'rsatmada aniq post, video, aksiya yoki mavzu (qo'zichoqlar, ism yozish, tanlov, bitta
+       mahsulot) tilga olinsa — bu post_task, lesson EMAS. Lesson faqat barcha postlarga birday tegishli
+       umumiy qoida bo'ladi (uslub, uzunlik, belgilash, salomlashish).
        Postda oldingi ko'rsatma bo'lsa va egasi uni bekor qilmagan bo'lsa, ikkalasini bitta task'ga birlashtir.
     POST QAYSI: "post" = OXIRGI POSTLAR ro'yxatidagi raqam (1 = eng yangi). "EGASI KO'RSATGAN POST" bo'lsa,
        aynan o'shani ishlat. Egasi "oxirgi post", "tanlov posti", "krasovka videosi" desa, ro'yxatdagi

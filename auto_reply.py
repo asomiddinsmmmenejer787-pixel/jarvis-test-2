@@ -807,6 +807,7 @@ class CommentResponder:
         self._collab = []                 # collab postlar (boshqa akkauntda turgan, biz hammuallif)
         self._collab_next = 0             # collab ro'yxatini keyingi o'qish vaqti
         self._recent = deque(maxlen=20)   # oxirgi javoblar (takrorlamaslik uchun)
+        self._recent_by_post = {}         # 29.11: AI'ga faqat SHU postdagi oxirgi javoblar ko'rsatiladi
         self._run_lock = threading.Lock()  # fon tekshiruvi va qayta tekshiruv bir vaqtda ishlamasin
         if self.state.mode is None:
             env_mode = (default_mode or os.environ.get("AUTO_REPLY_MODE", "test")).strip().lower()
@@ -864,9 +865,16 @@ class CommentResponder:
             message += "\n\n" + lessons
         if facts["task"]:
             message += f"\n\nEGASINING VAZIFASI:\n{facts['task']}"
-        if self._recent:
-            message += "\n\nOXIRGI JAVOBLARIMIZ (bularni takrorlama, boshqacha yoz):\n" + "\n".join(
-                f"- {r}" for r in list(self._recent)[-8:])
+        # 29.11: oldin boshqa postlardagi javoblar ham ko'rsatilardi - AI ism yozish postiga qo'zichoqlar
+        # postidagi gapni ko'chirib yozardi. Endi faqat shu postning o'z javoblari.
+        same = list(self._recent_by_post.get(str(post.get("id")), []))[-8:]
+        if same:
+            message += ("\n\nSHU POSTDAGI OXIRGI JAVOBLARIMIZ (bularni takrorlama, boshqacha yoz):\n"
+                        + "\n".join(f"- {r}" for r in same))
+        message += ("\n\nMUHIM: javob FAQAT shu postning FAKTLARI va mavzusiga tayanadi. Boshqa post mavzusini "
+                    "(boshqa mahsulot, boshqa aksiya, boshqa video) bu yerga olib kelma. EGASINING KO'RSATMALARI "
+                    "ichida aniq boshqa post yoki mavzu haqidagisi bo'lsa, unga bu postda amal qilma; "
+                    "'EGASINING VAZIFASI - Shu post uchun' hammasidan ustun.")
         if mentions:
             message += (f"\n\nBELGILASH: komment egasi @{author} quyidagilarni belgilagan: "
                         + ", ".join("@" + m for m in mentions)
@@ -1244,6 +1252,8 @@ class CommentResponder:
                     stats["dm"] = stats.get("dm", 0) + 1
                 processed += 1
                 self._recent.append(strip_mentions(verdict["reply"]))
+                self._recent_by_post.setdefault(str(post.get("id")), deque(maxlen=10)).append(
+                    strip_mentions(verdict["reply"]))
                 time.sleep(random.randint(delay_min, delay_max))
             if clean:
                 self._counts[pid] = count
