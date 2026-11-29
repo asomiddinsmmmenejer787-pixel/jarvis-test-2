@@ -109,7 +109,7 @@ def test_daily():
     assert len(o["unhappy"]) == 1 and len(o["owner_took"]) == 1
     ai = AI({"worked": ["Aniq narx aytilganda mijoz davom etdi"], "failed": ["Narx o'rniga direktga yo'llash"],
              "mistakes": [{"problem": "Narx so'ralganda aniq narx aytilmadi",
-                           "rule": "Narx so'ralsa FAKTLARdagi aniq narxni komentda ham qisqa ayt"}]})
+                           "rule": "Direktda narx so'ralsa FAKTLARdagi aniq narxni birinchi gapda ayt"}]})
     text = selfheal.daily(ai, Chat(), force=True)
     assert "Kunlik" in text and "tuzatdingiz" in text and "🤖" in text, text
     assert "Egasi yubordi" in ai.calls[0]
@@ -139,6 +139,32 @@ def test_view():
     print("  ✅ HUD ma'lumoti tayyor")
 
 
+def test_policy_conflict_and_repeats():
+    """29.11: komentda narx aytmaslik egasining qarori - unga zid qoida chiqmaydi, bir xil xato qayta xabar qilinmaydi."""
+    bad = ["Krasofka narxi so'ralganda narxini ayt", "Krasofka haqida yozilsa direktga yo'naltirma, narxini yoz",
+           "Narx so'ralsa komentda aniq raqamni yoz"]
+    good = ["Direktda narx so'ralsa FAKTLARdagi narxni ayt", "Ism yozilgan bo'lsa ismni qabul qilganimizni tasdiqla",
+            "Yetkazib berish so'ralsa Toshkent bo'ylab 1 kunda deb ayt"]
+    assert all(selfheal.bad_rule(x) for x in bad), [x for x in bad if not selfheal.bad_rule(x)]
+    assert not any(selfheal.bad_rule(x) for x in good), [x for x in good if selfheal.bad_rule(x)]
+    brain.add_lesson(selfheal.AUTO_PREFIX + bad[0])
+    assert selfheal.add_rule(bad[1]) is None
+    t0 = time.time()
+    audit.record("comment", action="sent", category="price", user="a", post="p9", text="Krasofka",
+                 reply="Direktga bir xabar tashlang 😊")
+    m = {"problem": "Ism yozish postida ism qabul qilinganini tasdiqlamagan", "rule": good[1], "example": "x"}
+    p = {"problem": "Krasofka narxi so'ralganda direktga yuborilgan", "rule": bad[0], "example": "y"}
+    r1 = selfheal.review(AI({"mistakes": [m, p]}), now=t0 + 10, force=True)
+    assert not any(x.endswith(bad[0]) for x in brain.get_lessons())      # eski zid qoida o'chdi
+    assert [x["problem"] for x in r1["mistakes"]] == [m["problem"]], r1   # zid "xato" xabar qilinmaydi
+    audit.record("comment", action="sent", category="price", user="b", post="p9", text="Krasovka",
+                 reply="Direktga yozing 😊")
+    r2 = selfheal.review(AI({"mistakes": [dict(m, problem="Ism yozish postida ismni qabul qilinganini tasdiqlamagan")]}),
+                         now=t0 + 20, force=True)
+    assert r2["mistakes"] == [] and selfheal.review_text(r2) is None      # 7 kun ichida takror xabar yo'q
+    print("  ✅ egasi qaroriga zid qoida chiqmaydi, eskisi o'chadi; bir xil xato qayta-qayta yozilmaydi")
+
+
 if __name__ == "__main__":
     test_watch_and_limits()
     test_review()
@@ -146,4 +172,5 @@ if __name__ == "__main__":
     test_daily()
     test_owner_edit_logged()
     test_view()
+    test_policy_conflict_and_repeats()
     print("✅ O'z-o'zini tuzatish testlari o'tdi")

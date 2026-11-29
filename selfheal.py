@@ -199,10 +199,35 @@ def auto_rules():
     return [(i, x[len(AUTO_PREFIX):]) for i, x in enumerate(brain.get_lessons()) if x.startswith(AUTO_PREFIX)]
 
 
+# Egasining qaroriga zid avto-qoida: komentda narxni aytishni yoki narx so'ralganda direktga
+# yo'llamaslikni buyuradi (29.11: tekshiruvchi shu "xato"ni har soat qayta topib, qoida yozib turgan).
+_BAD_RULE_RE = re.compile(
+    r"(narx\w*|so.?m\b|raqam\w*)\s+(\S+\s+){0,4}(ayt|yoz|ko.?rsat|ber)\w*|"
+    r"direktga\s+(yo.?nalt|yo.?lla|yubor)\w*ma\b|direktga\s+yuborish\s+o.?rniga", re.I)
+
+
+def bad_rule(text):
+    t = str(text or "")
+    if not _BAD_RULE_RE.search(t):
+        return False
+    # "direktda narxni ayt" egasining qaroriga mos: faqat komentga tegishli yoki joyi aytilmaganlar zid
+    return not re.search(r"direkt(da|ning\s+ichida)|shaxsiy\s+xabar", t, re.I)
+
+
+def purge_bad_rules():
+    """Saqlangan avto-qoidalardan egasi qaroriga ziddini o'chiradi. Qaytaradi: o'chirilganlar."""
+    removed = []
+    for i, txt in reversed(auto_rules()):
+        if bad_rule(txt):
+            brain.delete_lesson(i)
+            removed.append(txt)
+    return removed
+
+
 def add_rule(text):
     """Avto-qoida qo'shadi (o'xshashi bo'lsa qo'shmaydi). Qaytaradi: qo'shilgan matn yoki None."""
     text = re.sub(r"\s+", " ", str(text or "")).strip().strip('"«»')[:220]
-    if len(text) < 12:
+    if len(text) < 12 or bad_rule(text):
         return None
     if any(_similar(text, x) for x in brain.get_lessons()):
         return None
@@ -275,6 +300,11 @@ def note_fix(fix):
 REVIEW_PROMPT = """
 Sen bolalar do'koni Instagram sahifasidagi Jarvis (AI sotuvchi) javoblarining qat'iy sifat nazoratchisisan.
 Senga oxirgi javoblar beriladi: mijoz nima yozgan va Jarvis nima javob bergan. FAKTLAR va hozirgi QOIDALAR ham bor.
+EGASINING DOIMIY QARORLARI (bular XATO EMAS, ularni xato deb yozma va ularga zid qoida chiqarma):
+- komentda narx, raqam, so'm yozilmaydi; narx so'ralsa yoki faqat mahsulot nomi yozilsa ("Krasofka",
+  "36 razmer") komentda direktga yo'naltirish TO'G'RI. Narx faqat direktda, FAKTLARda bo'lsa aytiladi;
+- FAKTLARda yo'q narsa (zaxira, razmer bor-yo'qligi, muddat, kafolat) so'ralsa, uni o'ylab topmay direktga
+  yo'naltirish TO'G'RI.
 Faqat ANIQ xatolarni top:
 - javob robotga o'xshaydi, qolip, sovuq yoki bir xil gap takrorlangan;
 - mijoz savoliga javob berilmagan, gap aylantirilgan ("videoda bor" kabi);
@@ -316,6 +346,9 @@ def review(ai, now=None, force=False):
         since = (now - REVIEW_EVERY) if force else (d["last_review"] or now - REVIEW_EVERY)
         d["last_review"] = now
         save(d)
+    purged = purge_bad_rules()
+    if purged:
+        audit.record("selfheal", action="purge", rules=purged)
     items = _recent_replies(since)
     if not items:
         return {"checked": 0, "mistakes": [], "rules": []}
@@ -324,12 +357,23 @@ def review(ai, now=None, force=False):
            + "\n\n".join(f"{i}. {t}" for i, t in enumerate(items, 1)))
     res = ai.generate_json(REVIEW_PROMPT, msg[:14000], temperature=0.2)
     found = (res or {}).get("mistakes") if isinstance(res, dict) else None
+    found = [m for m in (found if isinstance(found, list) else []) if isinstance(m, dict) and not bad_rule(m.get("rule"))]
     with _lock:
         d = load()
         d["counts"]["reviews"] = d["counts"].get("reviews", 0) + 1
-        rules = _apply(found if isinstance(found, list) else [], "review", d)
+        week = now - 7 * 86400
+        old = [x.get("problem", "") for x in d["found"] if x.get("t", 0) >= week]
+        fresh = []
+        for m in found:
+            pr = str(m.get("problem") or "")
+            if any(_similar(pr, o) for o in old):
+                d["counts"]["repeats"] = d["counts"].get("repeats", 0) + 1   # allaqachon xabar qilingan
+                continue
+            fresh.append(m)
+            old.append(pr)
+        rules = _apply(fresh, "review", d)
         save(d)
-    out = {"checked": len(items), "mistakes": [m for m in (found or []) if isinstance(m, dict)], "rules": rules}
+    out = {"checked": len(items), "mistakes": fresh, "rules": rules}
     audit.record("selfheal", action="review", checked=out["checked"], mistakes=len(out["mistakes"]), rules=rules)
     return out
 
@@ -355,6 +399,8 @@ Senga bugungi NATIJALAR beriladi: egasi Jarvis javobini qanday tuzatgani, mijoz 
 direktda mijoz Jarvisdan keyin jim bo'lgan yoki norozi bo'lgan yozishmalar, va yaxshi davom etganlari.
 Egasining tuzatishlari eng muhim saboq: u qanday yozsa, Jarvis ham shunday yozishi kerak.
 Vazifa: nima ishladi, nima ishlamadi; va 3 tagacha aniq, qisqa qoida (buyruq shaklida, o'zbekcha, 160 belgigacha).
+Egasining doimiy qarori: komentda narx yozilmaydi, narx faqat direktda. Komentda direktga yo'llashni
+"ishlamadi" deb yozma va unga zid qoida chiqarma.
 Hozirgi QOIDALARda borini takrorlama. Dalil bo'lmasa qoida yozma.
 JSON: {"worked":["..."],"failed":["..."],"mistakes":[{"problem":"...","example":"...","rule":"..."}]}
 """.strip()
