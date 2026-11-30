@@ -53,11 +53,19 @@ class FallbackProvider(AIProvider):
             last = text
         return last
 
-    def generate_json(self, system_instruction: str, user_message: str, temperature: float = 0.9):
+    def generate_json(self, system_instruction: str, user_message: str, temperature: float = 0.9,
+                      primary_only: bool = False):
+        """primary_only=True: mijozga ketadigan javob (komment, direkt). 01.12 egasi: zaxira Groq o'zbekchani
+        "ahmoqona" yozadi - mijozga faqat Gemini (bir yoki bir nechta kalit) yozadi. Gemini limiti tugasa
+        javob yozilmaydi, xato waiting=True bilan qaytadi va komment/direkt keyinroq qayta uriniladi."""
         errors = []
         got_none = False
+        skipped_backup = False
         for p in self._order():
             if not self._usable(p) or not hasattr(p, "generate_json"):
+                continue
+            if primary_only and not getattr(p, "primary", False):
+                skipped_backup = True
                 continue
             try:
                 res = p.generate_json(system_instruction, user_message, temperature)
@@ -70,6 +78,10 @@ class FallbackProvider(AIProvider):
                 continue
             self.last_used = p
             return res
+        if primary_only and skipped_backup and errors and not got_none:
+            e = AIError("Gemini limiti tugagan: mijozga javob Gemini qaytgach yoziladi (zaxira AI ishlatilmadi)")
+            e.waiting = True
+            raise e
         if got_none or not errors:
             return None
         # Hamma provayder ishlamadi. Hammasining kaliti noto'g'ri bo'lsagina fatal.

@@ -513,7 +513,8 @@ class DirectChat:
             msg += "\n\n" + lessons
         msg += f"\n\nYOZISHMA:\n{history}"
         system = PROMPT + ("\n\n" + PRICE_ONLY_BLOCK if price_only else "") + "\n\n" + humanizer_uz.TELLS_BLOCK
-        res = self.ai.generate_json(system, msg, temperature=0.4)
+        import auto_reply
+        res = auto_reply._customer_json(self.ai, system, msg, 0.4)
         out = {"text": "", "kind": "human", "topic": "", "safe": False, "reason": ""}
         if not isinstance(res, dict) or not isinstance(res.get("text"), str) or not res["text"].strip():
             out["reason"] = "Jarvis javob tayyorlay olmadi"

@@ -152,7 +152,16 @@ def build_ai_provider():
 
         # Gemini asosiy, Groq zaxira: Gemini limiti tugasa avtomatik Groq ishlaydi.
         # Groq kaliti hali bo'lmasa ham qo'shiladi: /groqkey bilan keyin ulanadi.
-        return FallbackProvider([GeminiProvider(api_key=api_key, model=model), GroqProvider()])
+        # 01.12: qo'shimcha Gemini kalitlari (boshqa Google akkaunt/loyiha) - GEMINI_API_KEY_2 ... _5.
+        # Birinchisining limiti tugasa keyingisi ishlaydi; Groq faqat egasi bilan suhbat uchun zaxira.
+        geminis = [GeminiProvider(api_key=api_key, model=model)]
+        for i in range(2, 6):
+            k = (os.environ.get(f"GEMINI_API_KEY_{i}") or "").strip()
+            if k and k != api_key:
+                g = GeminiProvider(api_key=k, model=model)
+                g.name = f"Gemini-{i}"
+                geminis.append(g)
+        return FallbackProvider(geminis + [GroqProvider()])
 
     logger.info("MockProvider tanlandi.")
     return MockProvider()

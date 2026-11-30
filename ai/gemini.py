@@ -58,6 +58,7 @@ class GeminiError(AIError):
 
 class GeminiProvider(AIProvider):
     name = "Gemini"
+    primary = True   # mijozga javobni faqat asosiy (sifatli) AI yozadi
     """Google Gemini API orqali javob generatsiya qiluvchi provider."""
 
     def __init__(self, api_key: str, model: str):

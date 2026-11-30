@@ -376,6 +376,18 @@ def drop_tag_cta(reply):
     return " ".join(keep).strip()
 
 
+def _customer_json(ai, system, message, temperature):
+    """Mijozga ketadigan javob faqat asosiy AI'dan (FallbackProvider bo'lsa primary_only)."""
+    import inspect
+    try:
+        strict = "primary_only" in inspect.signature(ai.generate_json).parameters
+    except (TypeError, ValueError):
+        strict = False
+    if strict:
+        return ai.generate_json(system, message, temperature=temperature, primary_only=True)
+    return ai.generate_json(system, message, temperature=temperature)
+
+
 def latest_post_id(posts):
     """Ro'yxatdagi eng yangi post id'si (timestamp bo'yicha, bo'lmasa birinchisi)."""
     posts = [p for p in posts or [] if isinstance(p, dict) and p.get("id")]
@@ -894,7 +906,7 @@ class CommentResponder:
                        "'Direktga yozdik', 'direktingizga yubordik/yuboramiz' DEMA, bu yolg'on bo'ladi. "
                        "Narx yoki batafsil ma'lumot so'ralsa, 'direktga yozing, shaxsan aytamiz' mazmunida yo'nalt. "
                        "dm bo'sh satr.")
-        return self.ai.generate_json(system, message, temperature=0.9)
+        return _customer_json(self.ai, system, message, 0.9)
 
     # ----- bitta tekshiruv sikli -----
 
@@ -1122,6 +1134,10 @@ class CommentResponder:
                     clean = False
                     log.warning("AI xatosi (%s), comment=%s", e, cid)
                     A("ai_error", error=str(e)[:300])
+                    if getattr(e, "waiting", False):
+                        stats["ai_errors"] -= 1   # xato emas, kutish: egasiga "xato" deb xabar bermaymiz
+                        stats["ai_wait"] = stats.get("ai_wait", 0) + 1
+                        continue   # Gemini qaytishini kutamiz: urinishlar soni oshmaydi, komment yo'qolmaydi
                     with self.lock:
                         self.state.attempts[cid] = self.state.attempts.get(cid, 0) + 1
                         self.state.save()
