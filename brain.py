@@ -180,6 +180,12 @@ TURLAR (kind):
        mahsulot) tilga olinsa — bu post_task, lesson EMAS. Lesson faqat barcha postlarga birday tegishli
        umumiy qoida bo'ladi (uslub, uzunlik, belgilash, salomlashish).
        Postda oldingi ko'rsatma bo'lsa va egasi uni bekor qilmagan bo'lsa, ikkalasini bitta task'ga birlashtir.
+    {"type": "post_responder", "post": 2, "account": "main"|"toy"|""}  - ikkala akkauntimiz (asosiy
+       sahifa va o'yinchoq profili) collab qilgan postga QAYSI akkaunt komentlarga javob yozadi. Egasi
+       "bu videoga ikkinchi akkauntdan / asosiy sahifadan / o'yinchoqdan yoz", "birinchi akkauntdan yozma"
+       desa. "main" = asosiy sahifa (@bolalar_dunyosi.uzb), "toy" = o'yinchoq profili. "" = post egasi.
+       "post": 0 = BARCHA umumiy collab postlar uchun (egasi "hamma collablarga ... dan yoz" desa).
+       "Birinchi/ikkinchi akkaunt" aniq bo'lmasa, reply'da qaysi profil ekanini nomi bilan so'ra.
     POST QAYSI: "post" = OXIRGI POSTLAR ro'yxatidagi raqam (1 = eng yangi). "EGASI KO'RSATGAN POST" bo'lsa,
        aynan o'shani ishlat. Egasi "oxirgi post", "tanlov posti", "krasovka videosi" desa, ro'yxatdagi
        sana va opisaniyaga qarab tanla. Umuman aniq bo'lmasa, harakat qilma, reply'da qaysi post ekanini
@@ -247,7 +253,9 @@ def post_label(p):
     if not who:
         return ""
     if who in accounts.other_connected_usernames():
-        return f" [COLLAB, @{who} joylagan: komentlariga o'sha profil javob beradi]"
+        owner = accounts.acc_of_username(who)
+        resp = accounts.responder_for(p.get("id"), owner)
+        return f" [COLLAB, @{who} joylagan: komentlariga {accounts.pretty(resp)} javob beradi]"
     return f" [COLLAB VIDEO, @{who} joylagan]"
 
 
@@ -305,6 +313,8 @@ def think(ai, owner_text, status_text="", last_post_text="", history_text=""):
                 acts.append({"type": t, "mode": a["mode"]})
             elif t in ("post_reply", "post_dm"):
                 acts.append({"type": t, "post": max(1, min(15, int(a.get("post") or 1))), "on": bool(a.get("on"))})
+            elif t == "post_responder" and a.get("account") in ("main", "toy", ""):
+                acts.append({"type": t, "post": max(0, min(15, int(a.get("post") or 0))), "account": a["account"]})
             elif t == "post_task" and isinstance(a.get("task"), str):
                 acts.append({"type": t, "post": max(1, min(15, int(a.get("post") or 1))),
                              "task": catalog._clean(a["task"], 500)})
@@ -440,6 +450,11 @@ def apply(res, responder, chat=None):
             chat.set_mode(act["mode"])
             lines.append(f"✅ Direkt suhbat rejimi: {act['mode']}")
             log_entry(f"Direkt rejimi: {act['mode']}")
+        elif t == "post_responder" and not act.get("media") and act["post"] == 0:
+            accounts.set_responder(act["account"])
+            who = accounts.pretty(act["account"]) if act["account"] else "post egasi"
+            lines.append(f"🤝 Barcha umumiy collab postlarga endi {who} javob yozadi")
+            log_entry(f"Collab javob beruvchi (hammasi): {act['account'] or 'egasi'}")
         elif t.startswith("post_"):
             p = act.get("media")
             if p is None:
@@ -460,6 +475,13 @@ def apply(res, responder, chat=None):
                 lines.append(("✅ Bu post komentlaridan keyin direktga yana yoziladi: " if act["on"]
                               else "⛔ Bu postga faqat komentda javob, direktga yozilmaydi: ") + where)
                 log_entry(f"Post {p['id']} direkt: {'yoqildi' if act['on'] else 'ochirildi'}")
+            elif t == "post_responder":
+                accounts.set_responder(act["account"], p["id"])
+                owner = accounts.acc_of_username(p.get("_collab")) if p.get("_collab") else accounts.current()
+                accounts.note_shared(p["id"], owner or accounts.current())
+                who = accounts.pretty(act["account"]) if act["account"] else "post egasi"
+                lines.append(f"🤝 Bu post komentlariga endi {who} javob yozadi: " + where)
+                log_entry(f"Post {p['id']} javob beruvchi: {act['account'] or 'egasi'}")
             elif t == "post_task":
                 if act.get("_merge"):
                     prev = catalog.get_post_info(p["id"])["task"]

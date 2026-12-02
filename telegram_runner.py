@@ -850,6 +850,25 @@ async def reklama_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 @owner_only
+async def collab_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """02.12: ikkala akkaunt collab qilgan postlarga qaysi akkaunt javob yozadi (hammasi uchun)."""
+    arg = (context.args[0].lower() if context.args else "")
+    names = {"asosiy": accounts.MAIN, "main": accounts.MAIN, "oyinchoq": accounts.TOY, "o'yinchoq": accounts.TOY,
+             "toy": accounts.TOY, "egasi": ""}
+    if arg in names:
+        acc = accounts.set_responder(names[arg])
+        who = accounts.pretty(acc) if acc else "post egasi"
+        await update.message.reply_text(f"🤝 Ikkala akkaunt collab qilgan postlarga endi {who} javob yozadi.")
+        return
+    d = accounts.responder_settings()
+    cur = accounts.pretty(d["default"]) if d.get("default") else "post egasi"
+    await update.message.reply_text(
+        f"Umumiy collab postlarga hozir: {cur}\nAlohida postlar: {len(d.get('posts') or {})} ta\n"
+        "O'zgartirish: /collab asosiy | /collab oyinchoq | /collab egasi\n"
+        "Bitta post uchun: Jarvis'ga post havolasi bilan \"shu videoga asosiy sahifadan yoz\" deb yozing.")
+
+
+@owner_only
 async def limit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if responder is None:
         await update.message.reply_text("Komentlarga javob tizimi o'chiq.")
@@ -1830,6 +1849,7 @@ def build_app(token):
     app.add_handler(CommandHandler("diag", diag_cmd))
     app.add_handler(CommandHandler("groqkey", groqkey_cmd))
     app.add_handler(CommandHandler("limit", limit_cmd))
+    app.add_handler(CommandHandler("collab", collab_cmd))
     app.add_handler(CommandHandler("app", app_cmd))
     app.add_handler(CommandHandler("checknow", checknow_cmd))
     app.add_handler(CommandHandler(JARVIS_COMMANDS, jarvis_command))

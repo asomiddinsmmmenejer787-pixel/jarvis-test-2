@@ -1036,6 +1036,10 @@ class CommentResponder:
             if catalog.is_reply_off(post.get("id")):
                 stats["off_posts"] = stats.get("off_posts", 0) + 1
                 continue
+            # 02.12: ikkala akkaunt collab qilgan o'z postimiz - egasi boshqa akkauntni tanlagan bo'lsa u yozadi
+            if not post.get("_collab") and accounts.responder_for(post.get("id"), accounts.current()) != accounts.current():
+                stats["handed_over"] = stats.get("handed_over", 0) + 1
+                continue
             stats["with_comments"] += 1
             # Tezlik: komentlar soni o'zgarmagan postni qayta o'qimaymiz (tekshiruv arzon bo'ladi)
             pid, count = str(post["id"]), post.get("comments_count")
@@ -1355,7 +1359,17 @@ class CommentResponder:
         # Jarvis ulangan boshqa akkauntimiz joylagan collab postga o'sha akkaunt o'zi javob beradi
         # (masalan o'yinchoq profili asosiy sahifa videosida hammuallif): ikki marta javob yozilmasin.
         ours = accounts.other_connected_usernames()
-        posts = [p for p in posts if (p.get("username") or "").lower() not in ours]
+        cur = accounts.current()
+        keep = []
+        for p in posts:
+            owner = accounts.acc_of_username(p.get("username")) if (p.get("username") or "").lower() in ours else None
+            if owner:
+                # 02.12: egasi tanlagan bo'lsa, boshqa akkauntimiz joylagan collabga ham shu akkaunt yozadi
+                accounts.note_shared(p.get("id"), owner)
+                if accounts.responder_for(p.get("id"), owner) != cur:
+                    continue
+            keep.append(p)
+        posts = keep
         self._collab = [{**p, "_collab": (p.get("username") or "?").lower()} for p in posts if p.get("id")]
         if {str(p["id"]) for p in self._collab} != prev:
             log.info("Collab postlar: %s ta (%s)", len(self._collab),
