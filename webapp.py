@@ -45,10 +45,17 @@ from instagram_api import InstagramError
 
 log = logging.getLogger("webapp")
 
-async def _account_dep(x_account: str = Header(default="")):
+async def _account_dep(request: Request, x_account: str = Header(default=""), x_init_data: str = Header(default="")):
     """HUD tepasida tanlangan profil (X-Account: main | toy). Shu so'rovdagi Instagram, do'kon,
     xotira va komentlar shu akkauntga tegishli bo'ladi."""
     accounts.set_current(x_account)
+    # Agentlik (Nexora) o'zgartirgan har bir narsa jurnalda ko'rinsin
+    if request.method != "GET" and str(x_init_data).startswith("agent:") and agent_from_init_data(x_init_data):
+        try:
+            audit.record("agency", action="hud", method=request.method, path=request.url.path,
+                         account=accounts.current())
+        except Exception as e:  # noqa: BLE001
+            log.warning("Agentlik amali jurnalga yozilmadi: %s", e)
 
 
 router = APIRouter(dependencies=[Depends(_account_dep)])
@@ -120,7 +127,36 @@ def verify_init_data(init_data, bot_token, max_age=INIT_DATA_MAX_AGE):
     return user if isinstance(user, dict) and user.get("id") else None
 
 
+# 10.12 (Founder): Jarvis'ni Nexora PM to'liq boshqaradi. Agentlik HUD'dagi har bir /api amalini egasi kabi
+# chaqira oladi: X-Init-Data = "agent:<kuzatuv kaliti>". Har bir o'zgartiruvchi so'rov audit jurnaliga yoziladi.
+# Ikki chegara egasida qoladi: (1) egasining o'z qoidalari (faqat /agent/... orqali, himoyalangan);
+# (2) ruxsat kutayotgan koment/direktni yuborish faqat Founder "ha" deganda: body.founder_ok = true.
+AGENT_AUTH_PREFIX = "agent:"
+_is_agent = contextvars.ContextVar("jarvis_is_agent", default=False)
+
+
+def agent_from_init_data(init_data):
+    """'agent:<kalit>' bo'lsa va kalit to'g'ri bo'lsa True."""
+    raw = str(init_data or "")
+    return raw.startswith(AGENT_AUTH_PREFIX) and audit.key_ok(raw[len(AGENT_AUTH_PREFIX):])
+
+
+def is_agent():
+    return _is_agent.get()
+
+
+def require_founder_ok(body):
+    """Agentlik ruxsat kutayotgan narsani yuborishi uchun Founder'ning o'z "ha"si kerak."""
+    if is_agent() and body.get("founder_ok") is not True:
+        raise HTTPException(status_code=403, detail="Founder 'ha' demaguncha agentlik yubora olmaydi (founder_ok)")
+
+
 def require_owner(init_data):
+    if agent_from_init_data(init_data):
+        _is_agent.set(True)
+        owner = _ctx["get_owner_id"]() if _ctx["get_owner_id"] else None
+        return {"id": owner or 0, "agent": True}
+    _is_agent.set(False)
     user = verify_init_data(init_data, _ctx["bot_token"])
     if user is None:
         raise HTTPException(status_code=401, detail="Telegram orqali oching")
@@ -467,23 +503,36 @@ def agent_status(key: str):
                                    "rules": _rules(), "selfheal": selfheal.view()}))
 
 
-@router.post("/agent/{key}/rule")
-def agent_rule_add(key: str, body: dict = Body(default={})):
-    _agent_key(key)
-    text = " ".join(str(body.get("text") or "").split())[:220]
+def _agency_add_rule(text, via):
+    """Agentlik qoidasini qo'shadi (🏢 belgisi bilan). /agent/{key}/rule va agent /api/chat uchun YAGONA yo'l.
+    Tekshiruvlar: uzunlik, komentda narx yo'q, o'xshashi yo'q, 15 ta chegarasi, egasining qoidasi o'chmaydi.
+    Qaytaradi (ok, sabab, matn). Jurnalga qoida matni bilan yoziladi."""
+    text = " ".join(str(text or "").split())[:220]
     if len(text) < 12:
         raise HTTPException(status_code=400, detail="Qoida juda qisqa")
     if selfheal.bad_rule(text):
         raise HTTPException(status_code=400, detail="Egasining qaroriga zid: komentda narx yozilmaydi")
     if any(selfheal._similar(text, x) for x in brain.get_lessons()):
-        return JSONResponse({"ok": False, "reason": "o'xshash qoida bor", "rules": _rules()})
-    brain.add_lesson(AGENCY_PREFIX + text)
+        return False, "o'xshash qoida bor", text
+    try:
+        brain.add_lesson(AGENCY_PREFIX + text)
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Qoidalar chegarasi: egasining qoidalari o'chirilmaydi")
     mine = [x for x in _rules() if x["by"] == "agency"]
     while len(mine) > MAX_AGENCY_RULES:
         brain.delete_lesson(mine[0]["n"])
         mine = [x for x in _rules() if x["by"] == "agency"]
     brain.log_entry(f"Agentlik qoida qo'shdi: {text[:120]}")
-    audit.record("agency", action="rule_add", rule=text)
+    audit.record("agency", action="rule_add", rule=text, via=via)
+    return True, "", text
+
+
+@router.post("/agent/{key}/rule")
+def agent_rule_add(key: str, body: dict = Body(default={})):
+    _agent_key(key)
+    ok, reason, _ = _agency_add_rule(body.get("text"), "agent_rule")
+    if not ok:
+        return JSONResponse({"ok": False, "reason": reason, "rules": _rules()})
     return JSONResponse({"ok": True, "rules": _rules()})
 
 
@@ -668,6 +717,15 @@ async def api_chat(request: Request, x_init_data: str = Header(default="")):
     if ig_token_like(text):
         raise HTTPException(status_code=400, detail="Tokenni bu yerga emas, botga /igtoken bilan yuboring")
 
+    agent = is_agent()   # job oqimida contextvar ko'rinmaydi: oldindan olamiz
+
+    def agency_lesson(rule_text):
+        try:
+            ok, reason, saved = _agency_add_rule(rule_text, "chat")
+        except HTTPException as e:
+            ok, reason, saved = False, e.detail, rule_text
+        return (f"\n📌 Agentlik qoidasi saqlandi: {saved}" if ok else f"\n📌 Qoida saqlanmadi: {reason}")
+
     def work(job):
         responder, chat = _resp(), _chat()
         if responder is not None and not text.startswith("/") and ig.is_configured():
@@ -678,12 +736,12 @@ async def api_chat(request: Request, x_init_data: str = Header(default="")):
                 log.warning("Xabarni tahlil qilib bo'lmadi: %s", e)
                 res = {"kind": "chat"}
             if res.get("kind") == "work":
-                lines, recheck = brain.apply(res, responder, chat)
+                lines, recheck = brain.apply(res, responder, chat, lesson_fn=agency_lesson if agent else None)
                 reply = "\n".join(lines)
                 memory = _ctx["jarvis"].memory
                 memory.add("user", text)
                 memory.add("jarvis", reply)
-                brain.log_entry(f"Egasi (mini ilova): «{text[:100]}»")
+                brain.log_entry(f"{'Agentlik' if agent else 'Egasi'} (mini ilova): «{text[:100]}»")
                 if recheck:
                     def bg():
                         try:
@@ -847,6 +905,7 @@ def api_comments_action(cid: str, body: dict, x_init_data: str = Header(default=
     action = body.get("action")
     try:
         if action == "send":
+            require_founder_ok(body)
             text = (body.get("text") or "").strip() or None
             msg = responder.approve(cid, text)
         elif action == "hide":
@@ -881,6 +940,7 @@ def api_dm_action(cid: str, body: dict, x_init_data: str = Header(default="")):
         raise HTTPException(status_code=400, detail="Tizim o'chiq")
     try:
         if body.get("action") == "send":
+            require_founder_ok(body)
             msg = responder.approve_dm(cid, (body.get("text") or "").strip() or None)
         elif body.get("action") == "skip":
             msg = responder.reject_dm(cid)
@@ -1046,6 +1106,7 @@ def api_inbox_action(key: str, body: dict, x_init_data: str = Header(default="")
         raise HTTPException(status_code=400, detail="Tizim o'chiq")
     try:
         if body.get("action") == "send":
+            require_founder_ok(body)
             msg = chat.approve(key, (body.get("text") or "").strip() or None)
         elif body.get("action") == "skip":
             msg = chat.reject(key)

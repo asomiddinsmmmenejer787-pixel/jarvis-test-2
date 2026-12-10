@@ -19,6 +19,10 @@ import auto_reply  # noqa: E402
 from tests.test_instagram import check  # noqa: E402
 
 
+# Aksiya muddati (until) o'tgandan keyin ham test o'tsin: vaqt aksiya ichida qotiriladi.
+IN_WINDOW = catalog._ts("2026-11-22T12:00:00+0000")
+
+
 def post(pid, ts, caption="", kind="VIDEO"):
     return {"id": pid, "timestamp": ts, "caption": caption, "media_type": kind}
 
@@ -38,14 +42,14 @@ def main():
     # egasi o'zi kiritgan ma'lumot ustidan yozilmaydi
     catalog.set_post_info("4", {"title": "", "price": "", "info": "", "task": ""})
     check(catalog.upcoming_pending(), "hali yozilmagan")
-    done = catalog.apply_upcoming([sam, other])
+    done = catalog.apply_upcoming([sam, other], now=IN_WINDOW)
     check([p["id"] for p in done] == ["4"], "bitta post yozildi")
     info = catalog.get_post_info("4")
     check("7 200 000" in info["price"], "narx yozildi")
     check("Sport Plus" in info["info"] and "50-70" in info["info"], "ma'lumot yozildi")
     check(0 < len(info["task"]) <= 500 and "bomba aksiya" in info["task"], "vazifa 500 belgidan oshmaydi")
     check(info["use_caption"] is False, "opisaniya o'chiq")
-    check(catalog.flag_done(setup["flag"]) and catalog.apply_upcoming([sam]) == [], "bir marta bajariladi")
+    check(catalog.flag_done(setup["flag"]) and catalog.apply_upcoming([sam], now=IN_WINDOW) == [], "bir marta bajariladi")
 
     facts = catalog.post_facts(sam)
     check(not facts["survey"], "so'rovnoma deb adashmaydi")
@@ -85,7 +89,7 @@ def main():
     s2 = next(s for s in catalog.UPCOMING_POSTS if s["flag"] == "setup_g100_trial2")
     check(catalog.pick_upcoming_post(s1, [r4, r1])["id"] == "11", "1-reel o'z opisaniyasi bo'yicha topiladi")
     check(catalog.pick_upcoming_post(s2, [r4, r1]) is None, "2-reel hali chiqmagan: boshqasi olinmaydi")
-    done = catalog.apply_upcoming([r1, r4])
+    done = catalog.apply_upcoming([r1, r4], now=IN_WINDOW)
     check(sorted(p["id"] for p in done) == ["11", "14"], "chiqqan ikkala reel yozildi")
     check("taxmin" in catalog.get_post_info("14")["task"], "4-reelda taxmin vazifasi")
     check(len(catalog.get_post_info("14")["task"]) <= 500, "4-reel vazifasi 500 belgidan oshmaydi")
