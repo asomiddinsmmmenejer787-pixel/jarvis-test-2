@@ -75,6 +75,15 @@ def init(jarvis, responder, get_owner_id, bot_token, chat=None):
     _ctx.update(jarvis=jarvis, responder=responder, get_owner_id=get_owner_id, bot_token=bot_token, chat=chat)
 
 
+def set_youtube(responder):
+    """YouTube komentlariga javob tizimini ulaydi (T-0021)."""
+    _ctx["youtube_comments"] = responder
+
+
+def _ytc():
+    return _ctx.get("youtube_comments")
+
+
 def set_account(acc, responder, chat=None):
     """Qo'shimcha akkaunt (o'yinchoq profili) javob tizimlarini ulaydi."""
     _acc_objs[accounts.normalize(acc)] = {"responder": responder, "chat": chat}
@@ -856,6 +865,66 @@ async def api_comments_saving(request: Request, x_init_data: str = Header(defaul
     responder.set_policy(saving=on)
     brain.log_entry(f"Limit tejash {'yoqildi' if on else 'o‘chirildi'} (mini ilova)")
     return {"status": responder.status()}
+
+
+# ---------- YouTube komentlari (T-0021) ----------
+
+def _ytc_required():
+    r = _ytc()
+    if r is None:
+        raise HTTPException(status_code=400, detail="YouTube komentga javob tizimi o'chiq")
+    return r
+
+
+@router.get("/api/youtube/comments")
+def api_youtube_comments(x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    r = _ytc()
+    if r is None:
+        return {"enabled": False}
+    return JSONResponse(_jsonable({"enabled": True, "status": r.status(), "pending": r.get_pending()}))
+
+
+@router.post("/api/youtube/comments/mode")
+async def api_youtube_comments_mode(request: Request, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    r = _ytc_required()
+    mode = str((await request.json()).get("mode", ""))
+    if mode not in ("on", "off", "test"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri rejim")
+    r.set_mode(mode)
+    brain.log_entry(f"YouTube komentga javob rejimi: {mode}")
+    return {"status": r.status()}
+
+
+@router.post("/api/youtube/comments/limit")
+async def api_youtube_comments_limit(request: Request, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    r = _ytc_required()
+    try:
+        n = int((await request.json()).get("limit"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Limit raqam bo'lsin")
+    n = r.set_day_limit(n)
+    brain.log_entry(f"YouTube kunlik javob limiti {n} ga o'zgartirildi")
+    return {"status": r.status()}
+
+
+@router.post("/api/youtube/comments/{cid}")
+def api_youtube_comments_action(cid: str, body: dict, x_init_data: str = Header(default="")):
+    """Ruxsat navbati: "send" faqat founder_ok=true bilan (Founder'ning o'z "ha"si), "skip" javobsiz qoldiradi."""
+    require_owner(x_init_data)
+    r = _ytc_required()
+    action = body.get("action")
+    if action == "send":
+        if body.get("founder_ok") is not True:
+            raise HTTPException(status_code=403, detail="Yuborish uchun founder_ok: true kerak (Founder'ning o'z tasdig'i)")
+        ok, msg = r.approve(cid, (body.get("text") or "").strip() or None, founder_ok=True)
+    elif action == "skip":
+        ok, msg = r.reject(cid)
+    else:
+        raise HTTPException(status_code=400, detail="Noma'lum amal")
+    return {"ok": ok, "message": msg}
 
 
 @router.get("/api/ads")

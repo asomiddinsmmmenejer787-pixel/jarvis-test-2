@@ -3,6 +3,7 @@ Telegram bot, Instagram tahlili, komentlarga javob tizimi va
 Instagram OAuth callback web-serverini ishga tushiradi."""
 
 import asyncio
+import random
 import functools
 import json
 import logging
@@ -29,6 +30,8 @@ import catalog
 import instagram_api as ig
 import webapp
 import youtube_bot
+import youtube_api
+from youtube_comments import YouTubeCommentResponder, POLL_MIN, POLL_MAX
 from creator_rewards import bot as creator_bot
 from creator_rewards import web as creator_web
 from auto_reply import CATEGORY_NAMES, CommentResponder
@@ -176,6 +179,14 @@ jarvis = Jarvis(
 # Komentlarga javob tizimi (faqat haqiqiy Gemini bilan ishlaydi)
 responder = (
     CommentResponder(jarvis.ai_provider)
+    if hasattr(jarvis.ai_provider, "generate_json")
+    else None
+)
+
+
+# YouTube komentlariga javob (T-0021). Standart rejim OFF: Founder yoqmaguncha hech narsa qilmaydi.
+yt_comments = (
+    YouTubeCommentResponder(jarvis.ai_provider)
     if hasattr(jarvis.ai_provider, "generate_json")
     else None
 )
@@ -1737,6 +1748,51 @@ async def main_instagram_tick(app):
             logger.warning("Gemini vaqtinchalik xatosi: %s", e)
 
 
+async def youtube_comments_tick(app):
+    owner = get_owner_id()
+    if owner is None or yt_comments is None or yt_comments.mode == "off" or not youtube_api.is_connected():
+        return
+    try:
+        events = await asyncio.to_thread(yt_comments.run_once)
+    except youtube_api.YouTubeError as e:
+        if e.fatal:
+            await alert_owner(app.bot, owner, "yt_comments_fatal", tagged(f"⚠️ YouTube komentlari: {e}"))
+        else:
+            logger.warning("YouTube komentlari vaqtinchalik xato: %s", e)
+        return
+    except AIError as e:
+        logger.warning("YouTube komentlari: AI xatosi: %s", e)
+        return
+    for ev in events:
+        brain.log_event(ev)
+        label = {"approval": "⏳ YouTube: ruxsat kutmoqda (HUD/Nexora orqali, Founder 'ha'sidan keyin)",
+                 "sent": "✅ YouTube: avtomatik javob yozildi",
+                 "test": "🧪 YouTube TEST: shunday javob berardim"}.get(ev["type"])
+        if not label:
+            continue
+        text = f"{label}\n@{ev.get('username')}: «{ev.get('text', '')[:300]}»\n→ {ev.get('reply') or '(tayyor javob yoq)'}"
+        if ev["type"] == "approval":
+            text += f"\nSabab: {ev.get('reason', '')}"
+        try:
+            await app.bot.send_message(chat_id=owner, text=tagged(text), disable_notification=True,
+                                       disable_web_page_preview=True)
+        except Exception:
+            logger.exception("YouTube voqeasini yuborib bo'lmadi.")
+
+
+async def youtube_comments_loop(app):
+    """3-5 daqiqada bir (tasodifiy): kvotani tejaydi va bot kabi bir xil vaqtda o'qimaydi."""
+    await asyncio.sleep(45)
+    while True:
+        try:
+            await youtube_comments_tick(app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("YouTube komentlari fon jarayonida kutilmagan xato.")
+        await asyncio.sleep(random.randint(POLL_MIN, POLL_MAX))
+
+
 async def instagram_loop(app):
     await asyncio.sleep(20)
     while True:
@@ -1798,6 +1854,7 @@ async def post_init(app):
         except Exception:
             logger.exception("Mini ilova tugmasini o'rnatib bo'lmadi.")
     app.bot_data["instagram_task"] = asyncio.create_task(instagram_loop(app))
+    app.bot_data["youtube_comments_task"] = asyncio.create_task(youtube_comments_loop(app))
     # Blogerlar boti (Creator Rewards) — CREATOR_BOT_TOKEN bo'lsa ishga tushadi, aks holda hech narsa qilmaydi
     try:
         app.bot_data["creator_app"] = await creator_bot.start_bot(creator_admin_ids)
@@ -1891,6 +1948,7 @@ def main():
     # Mini ilova uchun kontekst (initData imzosi bot tokeni bilan tekshiriladi)
     webapp.init(jarvis, responder, get_owner_id, token, chat)
     webapp.set_account(TOY, toy_responder, toy_chat)
+    webapp.set_youtube(yt_comments)
 
     # OAuth callback va mini ilova web-serveri
     start_web_server()
