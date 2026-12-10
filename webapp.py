@@ -35,6 +35,8 @@ import analytics
 import audit
 import brain
 import followers_live
+import youtube_api
+import youtube_stats
 import selfheal
 import reel_sources
 import catalog
@@ -867,6 +869,87 @@ def api_ads(period: str = "7", x_init_data: str = Header(default="")):
     except ads_api.AdsError as e:
         return {"connected": True, "error": str(e)}
     return JSONResponse(_jsonable({"connected": True, **data}))
+
+
+
+# ---------- YouTube statistikasi (faqat o'qish) ----------
+
+def _yt_owner(x_init_data):
+    """HUD egasi (Telegram imzosi) yoki agentlik kaliti: X-Init-Data = 'agent:<kuzatuv kaliti>'."""
+    raw = str(x_init_data or "")
+    if raw.startswith("agent:") and audit.key_ok(raw[len("agent:"):]):
+        return {"agent": True}
+    return require_owner(x_init_data)
+
+
+def _yt_call(fn, *a, **kw):
+    if not youtube_api.has_key():
+        return {"connected": False, "error": "YouTube API kaliti yo'q (Telegram'da /ytkey)"}
+    try:
+        return JSONResponse(_jsonable({"connected": True, **fn(*a, **kw)}))
+    except youtube_api.YouTubeError as e:
+        return JSONResponse({"connected": True, "error": str(e), "quota": bool(e.quota)})
+
+
+@router.get("/api/youtube/overview")
+def api_youtube_overview(refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.overview, bool(refresh))
+
+
+@router.get("/api/youtube/videos")
+def api_youtube_videos(period: str = "30", n: int = 5, refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.videos_view, period, n, bool(refresh))
+
+
+@router.get("/api/youtube/topics")
+def api_youtube_topics(period: str = "90", refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.topics_view, period, bool(refresh))
+
+
+@router.get("/api/youtube/competitors")
+def api_youtube_competitors(refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.competitors_view, bool(refresh))
+
+
+@router.post("/api/youtube/competitors")
+def api_youtube_competitors_edit(body: dict, x_init_data: str = Header(default="")):
+    """{"add": "@handle | UC... | havola"} yoki {"remove": "UC..."}."""
+    _yt_owner(x_init_data)
+    if not youtube_api.has_key():
+        return {"connected": False, "error": "YouTube API kaliti yo'q"}
+    try:
+        if body.get("add"):
+            res = {"added": youtube_stats.add_competitor(str(body["add"])[:200])}
+        elif body.get("remove"):
+            res = {"removed": youtube_stats.remove_competitor(str(body["remove"])[:200])}
+        else:
+            raise HTTPException(status_code=400, detail="add yoki remove kerak")
+    except youtube_api.YouTubeError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    audit.record("agency" if is_agent_call(x_init_data) else "owner", action="youtube_competitors",
+                 change=list(res)[0])
+    return {**res, "list": youtube_stats.competitor_refs()}
+
+
+@router.post("/api/youtube/channel")
+def api_youtube_channel(body: dict, x_init_data: str = Header(default="")):
+    """O'z kanalimiz: {"channel": "@handle | UC... | havola"}."""
+    _yt_owner(x_init_data)
+    if not youtube_api.has_key():
+        return {"connected": False, "error": "YouTube API kaliti yo'q"}
+    try:
+        ch = youtube_stats.set_own_channel(str(body.get("channel", ""))[:200])
+    except youtube_api.YouTubeError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return {"channel": {"id": ch["id"], "title": ch["title"]}}
+
+
+def is_agent_call(x_init_data):
+    return str(x_init_data or "").startswith("agent:")
 
 
 @router.get("/api/feed")

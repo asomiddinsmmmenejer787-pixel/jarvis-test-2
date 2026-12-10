@@ -429,6 +429,7 @@ h2.sec[data-k]::before{content:attr(data-k);display:block;font-family:var(--code
   <!-- REKLAMA -->
   <section class="view" id="v-ads">
     <h2 class="sec" data-k="03 · TARGET · UMUMIY">Reklama</h2>
+    <div class="seg" style="margin:10px 0 0"><button class="on">📣 Meta</button><button onclick="go('yt')">▶️ YouTube</button></div>
     <div class="sub" id="adsAcc">Meta reklama kabineti</div>
     <div class="seg" id="adsSeg" style="margin:10px 0"><button data-p="today">Bugun</button><button data-p="yesterday">Kecha</button><button data-p="7" class="on">7 kun</button><button data-p="30">30 kun</button></div>
     <div id="adsBox"><div class="muted">Yuklanmoqda...</div></div>
@@ -445,6 +446,20 @@ h2.sec[data-k]::before{content:attr(data-k);display:block;font-family:var(--code
       <div id="adsCamps"></div>
     </div>
     <div class="muted" style="padding:0 4px">Jarvis reklamani faqat o'qiydi: o'zgartirmaydi, to'xtatmaydi, pul sarflamaydi.</div>
+  </section>
+
+  <!-- YOUTUBE -->
+  <section class="view" id="v-yt">
+    <h2 class="sec" data-k="04 · YOUTUBE · FAQAT O'QISH">YouTube</h2>
+    <div class="seg" style="margin:10px 0 0"><button onclick="go('ads')">📣 Meta</button><button class="on">▶️ YouTube</button></div>
+    <div class="sub" id="ytAcc">Kanal statistikasi</div>
+    <div class="seg" id="ytSeg" style="margin:10px 0"><button data-p="7">7 kun</button><button data-p="30" class="on">30 kun</button><button data-p="90">90 kun</button><button data-p="all">Hammasi</button></div>
+    <div id="ytBox"><div class="muted">Yuklanmoqda...</div></div>
+    <div class="card" id="ytBestCard" style="display:none"><div class="ch"><h3>Eng yaxshi videolar</h3><span class="s">umumiy ko'rish</span></div><div id="ytBest"></div></div>
+    <div class="card" id="ytWorstCard" style="display:none"><div class="ch"><h3>Eng yomon videolar</h3><span class="s">umumiy ko'rish</span></div><div id="ytWorst"></div></div>
+    <div class="card" id="ytTopicCard" style="display:none"><div class="ch"><h3>Qaysi mavzu ishlayapti</h3><span class="s">kuniga o'rtacha ko'rish</span></div><div id="ytTopics"></div></div>
+    <div class="card" id="ytCompCard"><div class="ch"><h3>Raqobatchi kanallar</h3></div><div id="ytComp" class="muted">Yuklanmoqda...</div></div>
+    <div class="muted" id="ytNote" style="padding:0 4px">YouTube davrdagi ko'rishni emas, videoning umumiy ko'rishini beradi. Davr — chop etilgan sana bo'yicha.</div>
   </section>
 
   <!-- DO'KON -->
@@ -989,6 +1004,33 @@ async function loadAds(){
   $('#adsCamps').innerHTML=c.slice(0,10).map(x=>`<div class="camp"><div><div class="n">${esc(x.name)}</div><div class="m">${short(x.reach)} qamrov · ${fmt(x.clicks)} klik${x.messages?' · '+x.messages+' ta yozgan':''}</div></div><div class="s">${money(x.spend,cur)}</div></div>`).join('');
 }
 
+
+// ---------- YOUTUBE ----------
+let ytPeriod='30';
+document.querySelectorAll('#ytSeg button').forEach(b=>b.onclick=()=>{ document.querySelectorAll('#ytSeg button').forEach(x=>x.classList.toggle('on',x===b)); ytPeriod=b.dataset.p; haptic(); loadYoutube() });
+const ytVid=v=>`<div class="camp"><div><div class="n">${esc(v.title)}</div><div class="m">${fmt(v.likes)} layk · ${fmt(v.comments)} koment · ${esc((v.published||'').slice(0,10))}</div></div><div class="s">${short(v.views)}</div></div>`;
+async function loadYoutube(){
+  const show=(id,on)=>$(id).style.display=on?'':'none';
+  let o; try{ o=await api('/api/youtube/overview') }catch(e){ $('#ytBox').innerHTML=`<div class="err">${esc(e.message)}</div>`; return }
+  if (o.connected===false){ $('#ytBox').innerHTML=`<div class="card"><div class="empty"><div class="e">▶️</div>${esc(o.error)}</div></div>`; ['#ytBestCard','#ytWorstCard','#ytTopicCard','#ytCompCard'].forEach(i=>show(i,false)); return }
+  if (o.error){ $('#ytBox').innerHTML=`<div class="err">${esc(o.error)}</div>`; show('#ytBestCard',false); show('#ytWorstCard',false); show('#ytTopicCard',false) }
+  else {
+    const c=o.channel||{}; $('#ytAcc').textContent=(c.title||'Kanal')+' · kvota '+fmt(o.quota_used)+' / '+fmt(o.quota_limit);
+    $('#ytBox').innerHTML=`<div class="card"><div class="adtop">${tile('Obunachi', c.subscribers==null?'yashirin':fmt(c.subscribers))}${tile('Jami ko\'rish', short(c.views))}${tile('Videolar', fmt(c.videos))}${tile('So\'nggi video', o.latest&&o.latest[0]?short(o.latest[0].views):'—', o.latest&&o.latest[0]?esc(o.latest[0].title.slice(0,30)):'')}</div></div>`+(o.stale_error?`<div class="err">${esc(o.stale_error)} (eski ma'lumot)</div>`:'');
+    const [v,t]=await Promise.all([api('/api/youtube/videos?period='+ytPeriod).catch(()=>null), api('/api/youtube/topics?period='+(ytPeriod==='7'?'30':ytPeriod)).catch(()=>null)]);
+    if (v&&!v.error){ show('#ytBestCard',(v.best||[]).length>0); $('#ytBest').innerHTML=(v.best||[]).map(ytVid).join(''); show('#ytWorstCard',(v.worst||[]).length>0); $('#ytWorst').innerHTML=(v.worst||[]).map(ytVid).join(''); $('#ytNote').textContent=v.note||'' }
+    if (t&&!t.error){ const rows=[...(t.tag||[]).slice(0,6).map(x=>['#'+x.topic,x]),...(t.word||[]).slice(0,6).map(x=>[x.topic,x])];
+      show('#ytTopicCard',rows.length>0); $('#ytTopics').innerHTML=rows.map(([n,x])=>`<div class="camp"><div><div class="n">${esc(n)}</div><div class="m">${x.videos} ta video · o'rtacha ${short(x.avg_views)} ko'rish</div></div><div class="s">${fmt(Math.round(x.avg_views_per_day))}/kun</div></div>`).join('') }
+  }
+  let cp; try{ cp=await api('/api/youtube/competitors') }catch(e){ cp=null }
+  if (cp&&cp.competitors){ const l=cp.competitors;
+    $('#ytComp').classList.toggle('muted',!l.length);
+    $('#ytComp').innerHTML = l.length ? l.map(x=>{ const c=x.channel, tp=x.top_recent; return `<div class="camp"><div><div class="n">${esc(c.title)}</div><div class="m">${c.subscribers==null?'—':short(c.subscribers)} obunachi · 30 kunda ${x.videos_last_30d} ta video · o'rtacha ${short(x.avg_views_last_20)} ko'rish${tp?'<br>Eng ko\'p: '+esc(tp.title.slice(0,50))+' ('+short(tp.views)+')':''}</div></div></div>` }).join('')
+      : 'Raqobatchi kanallar ro\'yxati bo\'sh. Nexora orqali qo\'shiladi.';
+    if ((cp.errors||[]).length) $('#ytComp').innerHTML+=cp.errors.map(e=>`<div class="err">${esc(e.ref)}: ${esc(e.error)}</div>`).join('') }
+  else if (cp&&cp.error) $('#ytComp').innerHTML=`<div class="err">${esc(cp.error)}</div>`;
+}
+
 // ---------- KOMENTLAR: qo'shimcha ----------
 function afterComments(r){
   const p=pendingCounts(r), n=p.c+p.d+p.ch, st=r.status||{};
@@ -1214,15 +1256,15 @@ const NX=(function(){
 // ---------- navigatsiya ----------
 let curView='home';
 function go(v){ curView=v; if(!state.busy) $('#proc').classList.remove('show');
-  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===(v==='yt'?'ads':v)));
   document.querySelectorAll('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));
   document.body.classList.toggle('home', v==='home');
-  if (v==='home') loadHome(false); if (v==='inbox') loadComments(); if (v==='ads') loadAds(); if (v==='shop') shopTab(shopCur); if (v==='creators' && window.loadCreators) loadCreators(); if (v==='nexora') NX.start();
+  if (v==='home') loadHome(false); if (v==='inbox') loadComments(); if (v==='ads') loadAds(); if (v==='yt') loadYoutube(); if (v==='shop') shopTab(shopCur); if (v==='creators' && window.loadCreators) loadCreators(); if (v==='nexora') NX.start();
   window.scrollTo({top:0,behavior:'smooth'}) }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{ haptic(); go(b.dataset.v) });
 $('#tasksBox').addEventListener('toggle',e=>{ if(e.target.open) loadTasks() });
 async function refreshNow(){ const b=$('#refreshBtn'); b.classList.add('spin'); haptic();
-  try{ if(curView==='home') await loadHome(true); else if(curView==='inbox') await loadComments(); else if(curView==='ads') await loadAds(); else if(curView==='shop') shopTab(shopCur); else if(curView==='creators' && window.loadCreators) await loadCreators(); else await loadStatus() }
+  try{ if(curView==='home') await loadHome(true); else if(curView==='inbox') await loadComments(); else if(curView==='ads') await loadAds(); else if(curView==='yt') await loadYoutube(); else if(curView==='shop') shopTab(shopCur); else if(curView==='creators' && window.loadCreators) await loadCreators(); else await loadStatus() }
   finally{ setTimeout(()=>b.classList.remove('spin'),400) } }
 
 // ---------- jarayon ko'rsatkichi ----------
