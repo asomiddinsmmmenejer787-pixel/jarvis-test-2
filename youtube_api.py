@@ -38,7 +38,11 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 TIMEOUT = 30
 DAILY_QUOTA = int(os.environ.get("YT_DAILY_QUOTA", "10000") or 10000)
-COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50}
+COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50,
+        "playlistItems.list": 1, "commentThreads.list": 1, "comments.insert": 50,
+        "comments.list": 1, "comments.setModerationStatus": 50}
+# Bitta umumiy hisoblagich: statistika (youtube_stats) ham, komment avto-javobi ham _request()/_spend() orqali
+# shu kunlik hisobga yoziladi.
 
 _lock = threading.Lock()
 
