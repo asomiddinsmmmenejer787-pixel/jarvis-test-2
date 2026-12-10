@@ -336,8 +336,12 @@ def honest_price_claim(reply, recent=()):
     return reply
 
 
-DM_OFF_REPLIES = ["Narxini direktga yozing, shaxsan aytamiz 😊", "Direktga yozing, narxini aytib beramiz 😊",
-                  "Batafsil bilish uchun direktga yozing 😊", "Direktga bir xabar tashlang, hammasini aytamiz 😊"]
+# Egasining 13/14-qoidalari: javob savol bilan tugaydi. 07.12: eski "Direktga yozing, aniqlab aytamiz 😊"
+# kabi savolsiz shablonlar qayta-qayta chiqardi.
+DM_OFF_REPLIES = ["Narxini direktga yozing, shaxsan aytamiz. Qaysi model qiziqtirdi?",
+                  "Direktga yozing, narxini aytib beramiz. Qaysi biri kerak edi?",
+                  "Batafsilini direktga yozsangiz aytamiz. Aynan qaysi mahsulot qiziqtirdi?",
+                  "Direktga bir xabar tashlang, hammasini aytamiz. Qaysi birini ko'ryapsiz?"]
 # "direktga yozdik/yubordik/yuboramiz" kabi, biz yubormaydigan xabar haqidagi da'vo
 DM_CLAIM_RE = re.compile(r"(yozdik|yubordik|yozib\s+qo.?ydik|aytdik|yuboramiz|yuborib\s+qo.?ydik|"
                          r"direktingiz|direktni\s+tekshir|direktga\s+qarang|написали|отправили)", re.I)
@@ -346,12 +350,59 @@ SAFE_FALLBACK = {
     "price": ["Narxi va batafsil ma'lumotni direktga yozdik 😊", "Direktga qarang, hammasini yozib qo'ydik 😊",
               "Ma'lumotni direktingizga yubordik, ko'rib chiqing 😊", "Direktingizni tekshiring, javob yozdik 😊",
               "Sizga direktda batafsil yozdik 😊", "Narxini shaxsiy xabarda aytdik, direktga qarang 😊"],
-    "question": ["Direktga yozing, batafsil javob beramiz 😊", "Direktga yozing, aniqlab aytamiz 😊"],
-    "positive": ["Rahmat, bizga ham yoqdi 😊", "Iliq so'zlaringiz uchun rahmat 😊", "Kayfiyatimizni ko'tardingiz, rahmat 😊",
-                 "Rahmat 🤍", "Sizga ham rahmat, doim xursand bo'ling 😊", "Xursand bo'ldik, rahmat 🙌",
-                 "Rahmat, yangi videolarni ham kutib qoling 😊"],
+    "question": ["Buni aniqlab aytamiz, direktga yozing. Aynan qaysi mahsulot haqida so'rayapsiz?",
+                 "Bu haqda direktda batafsil aytamiz. Qaysi modelni ko'zlagan edingiz?",
+                 "Aniq javob uchun direktga yozing. Yana nimani bilmoqchisiz?"],
+    "positive": ["Rahmat, bizga ham yoqdi 😊 Sizga qaysi biri ko'proq yoqdi?",
+                 "Iliq so'zlaringiz uchun rahmat 😊 Yana nima ko'rishni xohlardingiz?",
+                 "Kayfiyatimizni ko'tardingiz, rahmat 😊 Bolangizga qaysi biri mos tushardi?",
+                 "Rahmat 🤍 Sizda qaysi mahsulotga qiziqish bor?",
+                 "Xursand bo'ldik, rahmat 🙌 Qaysi bo'limdan nima kerak edi?",
+                 "Rahmat 😊 Bolajon nimalarni yaxshi ko'radi?"],
     "tag": TAG_FALLBACKS,
 }
+
+
+# Egasining 4-qoidasi: krasofka haqidagi komentlar direktga o'tkazilmaydi; Jarvis qoidasi 20: javob savol
+# bilan tugaydi. Razmer o'ylab topilmaydi (qoida 21/28): faqat OMBOR'dagi (catalog.stock_block) 'sizes'
+# maydonidan olinadi; OMBORda krasofka razmeri yo'q bo'lsa, razmersiz, savol bilan tugaydigan javob ketadi.
+# Narx komentda yozilmaydi.
+KRASOFKA_FALLBACK = ["Qaysi krasofka qiziqtirdi? Bolangizga qaysi yosh uchun kerak edi?",
+                     "Krasofkani ko'ryapsiz-a, qaysi rangi yoqdi?",
+                     "Bolangiz oyog'i nechanchi razmer ekan?",
+                     "Qaysi krasofka modeli kerak edi?"]
+KRASOFKA_SIZED = ["Krasofkalarimiz {sizes} razmerda bor. Sizga qaysi razmer kerak?",
+                  "Razmerlari: {sizes}. Bolangiz oyog'i nechanchi razmer?",
+                  "{sizes} razmerlarimiz bor. Qaysi rangi yoqdi?"]
+
+
+def krasofka_pool():
+    """Krasofka uchun direktsiz javoblar. Razmer faqat OMBORdagi BOR krasofka 'sizes'idan; yo'q bo'lsa razmersiz."""
+    try:
+        stock = catalog.load()["stock"]
+    except Exception:
+        stock = []
+    sizes = []
+    for it in stock:
+        txt = f"{it.get('name') or ''} {it.get('type') or ''}"
+        sz = str(it.get("sizes") or "").strip()
+        if sz and it.get("in_stock", True) and PRODUCT_FAMILIES[0].search(txt) and sz not in sizes:
+            sizes.append(sz)
+    if not sizes:
+        return KRASOFKA_FALLBACK
+    joined = ", ".join(sizes)
+    return [t.format(sizes=joined) for t in KRASOFKA_SIZED]
+
+
+def is_krasofka(*texts):
+    return any(PRODUCT_FAMILIES[0].search(t or "") for t in texts)
+
+
+def fallback_pool(cat, comment_text="", post_text=""):
+    """Xavfsiz zaxira javoblar ro'yxati; krasofka savoli/narxiga direktsiz razmerli javoblar."""
+    if cat in ("price", "question") and is_krasofka(comment_text, post_text):
+        return krasofka_pool()
+    return SAFE_FALLBACK.get(cat)
 
 
 # Savoldan qochish: "hammasi videoda", "videoni qayta ko'ring" (kuzatuv 21.11: yetkazib berish savoliga
@@ -374,6 +425,22 @@ def drop_tag_cta(reply):
     parts = re.split(r"(?<=[.!?…])\s+", reply.strip())
     keep = [p for p in parts if not (_FRIEND_RE.search(p) and _CTA_RE.search(p))]
     return " ".join(keep).strip()
+
+
+# Jarvis qoidalari 22/24/26/30: mijozdan obuna, layk yoki ulashishni talab qilma (07.12 kuzatuv: takrorlandi).
+# Egasi shu post uchun aniq vazifa bergan bo'lsa (masalan "layk bosishni eslat"), bu filtr ishlamaydi.
+_DEMAND_CTA_RE = re.compile(
+    r"obuna\s+bo.?l(ing|ib|sangiz|ishni|ishingiz)|obunachi\s+bo.?ling|kuzatib\s+boring|"
+    r"layk\s+(bos|qo.?y)|like\s+(bos|qo.?y)|videoni\s+(ulash|do.?stlaringiz|yuboring)|postni\s+ulash|"
+    r"yangi\s+video\w*\s+(ham\s+)?kuting|kutib\s+qoling|подпиш|лайк", re.I)
+
+
+def drop_demand_cta(reply):
+    """Javobdan obuna/layk/ulashishni talab qiluvchi gaplarni olib tashlaydi (bo'sh qolsa, bo'sh satr)."""
+    if not isinstance(reply, str) or not reply:
+        return reply
+    parts = re.split(r"(?<=[.!?…])\s+", reply.strip())
+    return " ".join(p for p in parts if not _DEMAND_CTA_RE.search(p)).strip()
 
 
 def _customer_json(ai, system, message, temperature):
@@ -437,7 +504,7 @@ def assess(result, comment_text):
         return {"category": cat, "reply": reply, "action": "approve", "reason": reason}
     if not reply and cat in SAFE_FALLBACK:
         # AI javobi tekshiruvdan o'tmadi (masalan narx yozib yuborgan): xavfsiz qisqa javob ishlatamiz
-        reply, conf = random.choice(SAFE_FALLBACK[cat]), max(conf, 0.6)
+        reply, conf = random.choice(fallback_pool(cat, comment_text)), max(conf, 0.6)
     if not reply:
         return {"category": cat, "reply": "", "action": "approve",
                 "reason": "Tayyor javob tekshiruvdan o'tmadi"}
@@ -1157,6 +1224,13 @@ class CommentResponder:
                     if cut != verdict["reply"]:
                         verdict["reply"] = cut or random.choice(
                             SAFE_FALLBACK.get(verdict["category"]) or [verdict["reply"]])
+                if (verdict["reply"] and verdict["category"] in ("price", "question", "positive")
+                        and not catalog.post_facts(post).get("task")):
+                    cut = drop_demand_cta(verdict["reply"])
+                    if cut != verdict["reply"]:
+                        verdict["reply"] = cut or random.choice(
+                            fallback_pool(verdict["category"], text, post.get("caption"))
+                            or SAFE_FALLBACK["positive"])
                 if verdict["action"] == "auto":
                     verdict = survey_answer(verdict, text, catalog.post_facts(post).get("survey"), self._recent)
                     if verdict["reply"]:
@@ -1165,7 +1239,8 @@ class CommentResponder:
                     # Takror: boshqa xavfsiz javob tanlaymiz, bo'lmasa (maqtov/belgilash) javobsiz qoldiramiz
                     # 27.11 egasi: har qanday komentga javob yozilsin. Javob oldingilarga o'xshab qolsa,
                     # boshqa qisqa javob tanlanadi; muqobil qolmasa ham komment javobsiz qolmaydi.
-                    pool = SAFE_FALLBACK.get(verdict["category"]) or SAFE_FALLBACK["positive"]
+                    pool = (fallback_pool(verdict["category"], text, post.get("caption"))
+                            or SAFE_FALLBACK["positive"])
                     alts = [x for x in pool if not too_similar(x, self._recent)]
                     if alts and verdict["category"] != "tag":   # belgilash javobida ismlar bor, o'zi qoladi
                         verdict["reply"] = random.choice(alts)
@@ -1181,7 +1256,8 @@ class CommentResponder:
                         and (verdict["reply"] in SAFE_FALLBACK["price"]
                              or (verdict["category"] in DM_CATEGORIES and DM_CLAIM_RE.search(verdict["reply"])))):
                     # direkt yuborilmaydi: "direktga yozdik" degan yolg'on o'rniga direktga taklif
-                    alts = [x for x in DM_OFF_REPLIES if not too_similar(x, self._recent)] or DM_OFF_REPLIES
+                    off = (krasofka_pool() if is_krasofka(text, post.get("caption")) else DM_OFF_REPLIES)
+                    alts = [x for x in off if not too_similar(x, self._recent)] or off
                     verdict["reply"] = random.choice(alts)
                 if (verdict["category"] == "price" and dm_ok
                         and dm_will_fallback(verdict["dm"]["text"], catalog.post_facts(post)["source_text"])):
