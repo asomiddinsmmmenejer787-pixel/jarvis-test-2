@@ -45,10 +45,17 @@ from instagram_api import InstagramError
 
 log = logging.getLogger("webapp")
 
-async def _account_dep(x_account: str = Header(default="")):
+async def _account_dep(request: Request, x_account: str = Header(default=""), x_init_data: str = Header(default="")):
     """HUD tepasida tanlangan profil (X-Account: main | toy). Shu so'rovdagi Instagram, do'kon,
     xotira va komentlar shu akkauntga tegishli bo'ladi."""
     accounts.set_current(x_account)
+    # Agentlik (Nexora) o'zgartirgan har bir narsa jurnalda ko'rinsin
+    if request.method != "GET" and str(x_init_data).startswith("agent:") and agent_from_init_data(x_init_data):
+        try:
+            audit.record("agency", action="hud", method=request.method, path=request.url.path,
+                         account=accounts.current())
+        except Exception as e:  # noqa: BLE001
+            log.warning("Agentlik amali jurnalga yozilmadi: %s", e)
 
 
 router = APIRouter(dependencies=[Depends(_account_dep)])
@@ -120,7 +127,36 @@ def verify_init_data(init_data, bot_token, max_age=INIT_DATA_MAX_AGE):
     return user if isinstance(user, dict) and user.get("id") else None
 
 
+# 10.12 (Founder): Jarvis'ni Nexora PM to'liq boshqaradi. Agentlik HUD'dagi har bir /api amalini egasi kabi
+# chaqira oladi: X-Init-Data = "agent:<kuzatuv kaliti>". Har bir o'zgartiruvchi so'rov audit jurnaliga yoziladi.
+# Ikki chegara egasida qoladi: (1) egasining o'z qoidalari (faqat /agent/... orqali, himoyalangan);
+# (2) ruxsat kutayotgan koment/direktni yuborish faqat Founder "ha" deganda: body.founder_ok = true.
+AGENT_AUTH_PREFIX = "agent:"
+_is_agent = contextvars.ContextVar("jarvis_is_agent", default=False)
+
+
+def agent_from_init_data(init_data):
+    """'agent:<kalit>' bo'lsa va kalit to'g'ri bo'lsa True."""
+    raw = str(init_data or "")
+    return raw.startswith(AGENT_AUTH_PREFIX) and audit.key_ok(raw[len(AGENT_AUTH_PREFIX):])
+
+
+def is_agent():
+    return _is_agent.get()
+
+
+def require_founder_ok(body):
+    """Agentlik ruxsat kutayotgan narsani yuborishi uchun Founder'ning o'z "ha"si kerak."""
+    if is_agent() and body.get("founder_ok") is not True:
+        raise HTTPException(status_code=403, detail="Founder 'ha' demaguncha agentlik yubora olmaydi (founder_ok)")
+
+
 def require_owner(init_data):
+    if agent_from_init_data(init_data):
+        _is_agent.set(True)
+        owner = _ctx["get_owner_id"]() if _ctx["get_owner_id"] else None
+        return {"id": owner or 0, "agent": True}
+    _is_agent.set(False)
     user = verify_init_data(init_data, _ctx["bot_token"])
     if user is None:
         raise HTTPException(status_code=401, detail="Telegram orqali oching")
@@ -847,6 +883,7 @@ def api_comments_action(cid: str, body: dict, x_init_data: str = Header(default=
     action = body.get("action")
     try:
         if action == "send":
+            require_founder_ok(body)
             text = (body.get("text") or "").strip() or None
             msg = responder.approve(cid, text)
         elif action == "hide":
@@ -881,6 +918,7 @@ def api_dm_action(cid: str, body: dict, x_init_data: str = Header(default="")):
         raise HTTPException(status_code=400, detail="Tizim o'chiq")
     try:
         if body.get("action") == "send":
+            require_founder_ok(body)
             msg = responder.approve_dm(cid, (body.get("text") or "").strip() or None)
         elif body.get("action") == "skip":
             msg = responder.reject_dm(cid)
@@ -1046,6 +1084,7 @@ def api_inbox_action(key: str, body: dict, x_init_data: str = Header(default="")
         raise HTTPException(status_code=400, detail="Tizim o'chiq")
     try:
         if body.get("action") == "send":
+            require_founder_ok(body)
             msg = chat.approve(key, (body.get("text") or "").strip() or None)
         elif body.get("action") == "skip":
             msg = chat.reject(key)
