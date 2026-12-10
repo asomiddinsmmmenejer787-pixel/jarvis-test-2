@@ -23,6 +23,12 @@ def post(pid, ts, caption="", kind="VIDEO"):
     return {"id": pid, "timestamp": ts, "caption": caption, "media_type": kind}
 
 
+# Kod 'until' (2026-12-05) dan keyin sozlamalarni o'zi o'chiradi (to'g'ri xatti-harakat). Test esa 21-22.11
+# voqealarini sinaydi, shuning uchun "hozir" vaqtini aniq beramiz: test haqiqiy sanaga bog'liq bo'lmasin.
+NOW = catalog._ts("2026-11-21T14:30:00+0000")
+NOW_TRIAL = catalog._ts("2026-11-22T11:00:00+0000")
+
+
 def main():
     catalog.UPCOMING_ENABLED = True
     setup = catalog.UPCOMING_POSTS[0]
@@ -38,14 +44,14 @@ def main():
     # egasi o'zi kiritgan ma'lumot ustidan yozilmaydi
     catalog.set_post_info("4", {"title": "", "price": "", "info": "", "task": ""})
     check(catalog.upcoming_pending(), "hali yozilmagan")
-    done = catalog.apply_upcoming([sam, other])
+    done = catalog.apply_upcoming([sam, other], now=NOW)
     check([p["id"] for p in done] == ["4"], "bitta post yozildi")
     info = catalog.get_post_info("4")
     check("7 200 000" in info["price"], "narx yozildi")
     check("Sport Plus" in info["info"] and "50-70" in info["info"], "ma'lumot yozildi")
     check(0 < len(info["task"]) <= 500 and "bomba aksiya" in info["task"], "vazifa 500 belgidan oshmaydi")
     check(info["use_caption"] is False, "opisaniya o'chiq")
-    check(catalog.flag_done(setup["flag"]) and catalog.apply_upcoming([sam]) == [], "bir marta bajariladi")
+    check(catalog.flag_done(setup["flag"]) and catalog.apply_upcoming([sam], now=NOW) == [], "bir marta bajariladi")
 
     facts = catalog.post_facts(sam)
     check(not facts["survey"], "so'rovnoma deb adashmaydi")
@@ -59,13 +65,13 @@ def main():
     check(catalog.pick_g100_post([other, early, yesterday])["id"] == "5", "bugungi samokat videosi vaqtidan qat'i nazar topiladi")
     check(catalog.pick_g100_post([yesterday, img]) is None, "kechagi post tanlanmaydi")
     catalog.set_post_info("5", {"title": "Samokat", "price": "3 000 000 so'mdan", "info": "Rangi qora"})
-    got = catalog.apply_g100_fix([other, early, yesterday], now=catalog._ts("2026-11-21T14:30:00+0000"))
+    got = catalog.apply_g100_fix([other, early, yesterday], now=NOW)
     info = catalog.get_post_info("5")
     check(got["id"] == "5" and "7 200 000" in info["price"] and "3 000 000" not in info["price"],
           "eski narx ustidan G100 narxi yozildi")
     check("Rangi qora" in info["info"] and "Sport Plus" in info["info"], "egasining ma'lumoti saqlandi")
     check(catalog.get_fixed_dm("5") == catalog.G100_DM and "7 200 000" in catalog.G100_DM, "direkt matni saqlandi")
-    check(catalog.apply_g100_fix([early]) is None and catalog.flag_done(catalog.G100_FIX["flag"]), "bir marta bajariladi")
+    check(catalog.apply_g100_fix([early], now=NOW) is None and catalog.flag_done(catalog.G100_FIX["flag"]), "bir marta bajariladi")
 
     r = auto_reply.CommentResponder(None)
     r.set_dm_mode("auto")
@@ -85,7 +91,7 @@ def main():
     s2 = next(s for s in catalog.UPCOMING_POSTS if s["flag"] == "setup_g100_trial2")
     check(catalog.pick_upcoming_post(s1, [r4, r1])["id"] == "11", "1-reel o'z opisaniyasi bo'yicha topiladi")
     check(catalog.pick_upcoming_post(s2, [r4, r1]) is None, "2-reel hali chiqmagan: boshqasi olinmaydi")
-    done = catalog.apply_upcoming([r1, r4])
+    done = catalog.apply_upcoming([r1, r4], now=NOW_TRIAL)
     check(sorted(p["id"] for p in done) == ["11", "14"], "chiqqan ikkala reel yozildi")
     check("taxmin" in catalog.get_post_info("14")["task"], "4-reelda taxmin vazifasi")
     check(len(catalog.get_post_info("14")["task"]) <= 500, "4-reel vazifasi 500 belgidan oshmaydi")
@@ -129,6 +135,11 @@ def main():
     import accounts
     with accounts.use(accounts.TOY):
         check(not catalog.upcoming_pending(), "o'yinchoq profilida G100 sozlamasi yo'q")
+    # muddati o'tgach (until) kutayotgan sozlamalar hech narsa yozmay, o'zi yopiladi
+    late = catalog._ts("2026-12-06T00:00:00+0000")
+    check(not catalog.flag_done("setup_g100_trial2"), "trial2 hali kutilmoqda")
+    check(catalog.apply_upcoming([r1, r4, sam], now=late) == [] and catalog.flag_done("setup_g100_trial2"),
+          "muddati o'tgach sozlama yopiladi, post yozilmaydi")
     print("OK: test_upcoming")
 
 
