@@ -120,8 +120,9 @@ MEMORY_MAX_USERS = 3000
 class DialogMemory:
     """Direktdagi hamma yozishmalar (javob berilgan-berilmaganidan qat'i nazar), o'rganish uchun."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, is_jarvis=None):
         self.path = path or accounts.path("dm_memory.json")
+        self.is_jarvis = is_jarvis or ig.is_jarvis_message
         self.lock = threading.RLock()
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -158,7 +159,7 @@ class DialogMemory:
                 frm = m.get("from") or {}
                 ours = str(frm.get("id")) == my_id or (frm.get("username") or "").lower() == my_name
                 text = describe(m)[0] or "[xabar]"
-                who = ("jarvis" if ig.is_jarvis_message(m) else "egasi") if ours else "mijoz"
+                who = ("jarvis" if self.is_jarvis(m) else "egasi") if ours else "mijoz"
                 conv["msgs"].append({"id": mid, "t": int(_ts(m.get("created_time"))), "who": who, "text": text[:600]})
                 known.add(mid)
                 added += 1
@@ -274,7 +275,7 @@ def knowledge():
         if data["shop"].get(k):
             lines.append(f"Do'kon — {catalog.SHOP_LABELS[k]}: {data['shop'][k]}")
             sources.append(data["shop"][k])
-    if time.time() - _posts_cache["at"] > 600:
+    if ig.is_configured() and time.time() - _posts_cache["at"] > 600:
         try:
             _posts_cache.update(at=time.time(), posts=ig.get_recent_posts(20))
         except InstagramError as e:
@@ -425,6 +426,8 @@ def describe(m):
 
 
 class DirectChat:
+    prompt_text = None   # Messenger (facebook_page.py) o'z matnini beradi; Instagram uchun PROMPT
+
     def __init__(self, ai, state_path=None):
         self.ai = ai
         self.path = state_path or accounts.path("dm_chat_state.json")
@@ -512,7 +515,7 @@ class DirectChat:
         if lessons:
             msg += "\n\n" + lessons
         msg += f"\n\nYOZISHMA:\n{history}"
-        system = PROMPT + ("\n\n" + PRICE_ONLY_BLOCK if price_only else "") + "\n\n" + humanizer_uz.TELLS_BLOCK
+        system = (self.prompt_text or PROMPT) + ("\n\n" + PRICE_ONLY_BLOCK if price_only else "") + "\n\n" + humanizer_uz.TELLS_BLOCK
         import auto_reply
         res = auto_reply._customer_json(self.ai, system, msg, 0.4)
         out = {"text": "", "kind": "human", "topic": "", "safe": False, "reason": ""}

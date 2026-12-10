@@ -414,6 +414,18 @@ h2.sec[data-k]::before{content:attr(data-k);display:block;font-family:var(--code
         <div class="muted" id="chatText" style="margin-top:8px"></div>
       </div>
     </details>
+    <details class="more" id="fbBox">
+      <summary><div>Facebook sahifa<small id="fbShort">—</small></div></summary>
+      <div class="card">
+        <label class="f" style="margin-top:0">Sahifa komentlariga javob</label>
+        <div class="seg" id="fbSeg"><button data-m="on">YONIQ</button><button data-m="test">TEST</button><button data-m="off">O'CHIQ</button></div>
+        <div class="muted" id="fbText" style="margin-top:8px;white-space:pre-line"></div>
+        <label class="f">Messenger yozishmalari</label>
+        <div class="seg" id="fbChatSeg"><button data-m="auto">YONIQ</button><button data-m="approve">TASDIQ</button><button data-m="test">TEST</button><button data-m="off">O'CHIQ</button></div>
+        <div class="muted" id="fbChatText" style="margin-top:8px;white-space:pre-line"></div>
+        <div id="fbPending"></div>
+      </div>
+    </details>
     <details class="more" id="tasksBox">
       <summary><div>Jarvisga vazifalar<small>Masalan: "layk bosishni eslat"</small></div></summary>
       <div class="card">
@@ -1217,7 +1229,7 @@ function go(v){ curView=v; if(!state.busy) $('#proc').classList.remove('show');
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
   document.querySelectorAll('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));
   document.body.classList.toggle('home', v==='home');
-  if (v==='home') loadHome(false); if (v==='inbox') loadComments(); if (v==='ads') loadAds(); if (v==='shop') shopTab(shopCur); if (v==='creators' && window.loadCreators) loadCreators(); if (v==='nexora') NX.start();
+  if (v==='home') loadHome(false); if (v==='inbox'){ loadComments(); loadFacebook() } if (v==='ads') loadAds(); if (v==='shop') shopTab(shopCur); if (v==='creators' && window.loadCreators) loadCreators(); if (v==='nexora') NX.start();
   window.scrollTo({top:0,behavior:'smooth'}) }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{ haptic(); go(b.dataset.v) });
 $('#tasksBox').addEventListener('toggle',e=>{ if(e.target.open) loadTasks() });
@@ -1432,6 +1444,46 @@ async function cmAct(cid, action){
   catch(e){ haptic('err'); alert(e.message) }
 }
 
+
+
+// ---------- FACEBOOK ----------
+const FB_TEXT={on:'Oddiy Facebook komentlariga Jarvis o\'zi javob yozadi (narx yozmaydi, Messenger\'ga yo\'naltiradi). Raqobatchi va so\'kingan komentlar shu yerga keladi.',test:'Hech narsa yuborilmaydi, Telegram\'da qanday javob berishini ko\'rsatadi.',off:'Facebook komentlari tekshirilmaydi.'};
+const FB_CHAT_TEXT={auto:'Messenger\'da narx so\'ragan mijozga o\'zi javob beradi (faqat oxirgi 24 soat ichida yozganlarga).',approve:'Javob tayyorlanadi, siz tasdiqlagach yuboriladi.',test:'Hech narsa yuborilmaydi, faqat qanday javob berishini ko\'rsatadi.',off:'Messenger\'ga javob berilmaydi.'};
+document.querySelectorAll('#fbSeg button').forEach(b=>b.onclick=async()=>{
+  const m=b.dataset.m; if (m==='on' && !confirm('Jarvis Facebook komentlariga o\'zi javob yoza boshlaydi. Yoqilsinmi?')) return;
+  try{ await api('/api/facebook/mode',{method:'POST',body:{mode:m}}); haptic('ok'); loadFacebook() }catch(e){ alert(e.message) } });
+document.querySelectorAll('#fbChatSeg button').forEach(b=>b.onclick=async()=>{
+  const m=b.dataset.m; if (m==='auto' && !confirm('Jarvis Messenger\'da mijozlarga o\'zi yozadi. Yoqilsinmi?')) return;
+  try{ await api('/api/facebook/chat/mode',{method:'POST',body:{mode:m}}); haptic('ok'); loadFacebook() }catch(e){ alert(e.message) } });
+async function loadFacebook(){
+  try{
+    const r=await api('/api/facebook');
+    if(!r.enabled){ $('#fbShort').textContent='o\'chiq'; return }
+    const c=r.comments&&r.comments.status, m=r.chat&&r.chat.status;
+    $('#fbShort').textContent=(r.configured?'':'ulanmagan · ')+'komment '+(c?c.mode:'—')+' · messenger '+(m?m.mode:'—');
+    if(c){ document.querySelectorAll('#fbSeg button').forEach(b=>b.classList.toggle('on',b.dataset.m===c.mode));
+      const lr=c.last_run; $('#fbText').textContent=FB_TEXT[c.mode]+(r.configured?'':'\nFACEBOOK_PAGE_TOKEN hali ulanmagan.')+(lr?`\nOxirgi tekshiruv ${lr.time}: ${lr.comments} komment, yangi ${lr.new}, yuborildi ${lr.sent}, ruxsatga ${lr.approval}.`:'')+`\nBugun ${c.sent_today}/${c.limit_day}.` }
+    if(m){ document.querySelectorAll('#fbChatSeg button').forEach(b=>b.classList.toggle('on',b.dataset.m===m.mode));
+      $('#fbChatText').textContent=FB_CHAT_TEXT[m.mode]||'' }
+    const cp=(r.comments&&r.comments.pending||[]).map(p=>`<div class="cm" id="fbc-${p.cid}"><span class="tag">Facebook komment</span> <span class="muted">${esc(p.reason||'')}</span>
+      <div class="who">${esc(p.username)}</div><div class="txt">${esc(p.text)}</div>
+      ${p.reply?`<div class="draft">${esc(p.reply)}</div>`:'<div class="muted" style="margin:8px 0">Tayyor javob yo\'q</div>'}
+      <textarea id="fbct-${p.cid}" placeholder="O'z javobingiz (ixtiyoriy, narxsiz)"></textarea>
+      <div class="row" style="margin-top:8px"><button class="btn sm green" onclick="fbAct('comments','${p.cid}','send')">Yuborish</button><button class="btn sm amber" onclick="fbAct('comments','${p.cid}','hide')">Yashirish</button><button class="btn sm red" onclick="fbAct('comments','${p.cid}','skip')">O'tkazish</button></div></div>`);
+    const mp=(r.chat&&r.chat.pending||[]).map(d=>`<div class="cm" id="fbc-${d.key}"><span class="tag" style="border-color:var(--cyan);color:var(--cyan)">Messenger</span>
+      ${d.reason?`<div class="muted" style="color:var(--amber)">⚠️ ${esc(d.reason)}</div>`:''}
+      <div class="who">${esc(d.username||'?')}</div><div class="txt" style="white-space:pre-wrap">${esc(d.history)}</div>
+      <textarea id="fbct-${d.key}" rows="4" style="margin-top:8px">${esc(d.text)}</textarea>
+      <div class="row" style="margin-top:8px"><button class="btn sm green" onclick="fbAct('chat','${d.key}','send')">Yuborish</button><button class="btn sm red" onclick="fbAct('chat','${d.key}','skip')">Javobsiz</button></div></div>`);
+    $('#fbPending').innerHTML=cp.concat(mp).join('');
+  }catch(e){ $('#fbShort').textContent='xato' }
+}
+async function fbAct(kind, id, action){
+  const text=($('#fbct-'+id)||{}).value||'';
+  try{ const r=await api('/api/facebook/'+kind+'/'+id,{method:'POST',body:{action,text}}); haptic('ok'); $('#fbc-'+id).innerHTML=`<div class="muted">${esc(r.message)}</div>`; setTimeout(loadFacebook,1500) }
+  catch(e){ haptic('err'); alert(e.message) }
+}
+$('#fbBox').addEventListener('toggle',e=>{ if(e.target.open) loadFacebook() });
 
 // ---------- DIREKT ----------
 const DM_TEXT={approve:'Jarvis post ma\'lumotidan direkt xabar tayyorlaydi, siz tasdiqlagach yuboriladi.',auto:'Direkt xabar darhol yuboriladi. Narx aniq bo\'lmasa, mijozdan aniqlashtiriladi.',off:'Direktga yozilmaydi.'};

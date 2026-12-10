@@ -33,6 +33,10 @@ from creator_rewards import bot as creator_bot
 from creator_rewards import web as creator_web
 from auto_reply import CATEGORY_NAMES, CommentResponder
 from dm_chat import DirectChat
+import facebook_api as fbapi
+import facebook_page
+import facebook_webhook
+from facebook_api import FacebookError
 from instagram_api import InstagramError
 from core.jarvis import Jarvis
 from ai.base import AIError, is_error_text
@@ -195,6 +199,11 @@ if responder is not None:
         toy_chat = DirectChat(jarvis.ai_provider)
 
 
+# Facebook sahifa: komentlar va Messenger (Instagram miyasi qayta ishlatiladi). Token bo'lmasa hech narsa qilmaydi.
+fb_comments = facebook_page.FacebookComments(jarvis.ai_provider) if responder is not None else None
+fb_chat = facebook_page.MessengerChat(jarvis.ai_provider) if responder is not None else None
+
+
 def R():
     """Hozirgi akkauntning komment javob tizimi."""
     return toy_responder if accounts.is_toy() else responder
@@ -225,6 +234,7 @@ def acc_of_callback(data):
 web.include_router(webapp.router)
 web.include_router(youtube_bot.router)
 web.include_router(creator_web.router)
+web.include_router(facebook_webhook.router)
 
 
 # ---------- bot egasi ----------
@@ -1737,6 +1747,118 @@ async def main_instagram_tick(app):
             logger.warning("Gemini vaqtinchalik xatosi: %s", e)
 
 
+FB_TEST_TEXT = {"on": "YONIQ: oddiy komentlarga o'zi javob yozadi", "test": "TEST: hech narsa yubormaydi",
+                "off": "O'CHIQ"}
+
+
+async def notify_fb_event(bot, owner, ev):
+    """Facebook voqealari egasiga. Ruxsat kutayotganlar mini ilovada (HUD > Facebook) ko'riladi."""
+    t = ev["type"]
+    who = f"{ev.get('username') or '?'}"
+    if t == "approval":
+        text = (f"📘 Facebook komment: ruxsat kerak ({ev.get('reason', '')})\n{who}: «{ev.get('text', '')[:300]}»\n"
+                f"→ {ev.get('reply') or '(tayyor javob yo`q)'}\n{ev.get('permalink', '')}\n"
+                "Yuborish/yashirish/o'tkazish: Jarvis HUD > Facebook")
+        msg = await bot.send_message(chat_id=owner, text=text, disable_web_page_preview=True)
+        fb_comments.set_message_id(ev["cid"], msg.message_id)
+    elif t == "test":
+        await bot.send_message(chat_id=owner, disable_web_page_preview=True,
+                               text=f"📘🧪 Facebook TEST (yuborilmadi)\n{who}: «{ev.get('text', '')[:300]}»\n→ {ev.get('reply', '')}")
+    elif t == "sent":
+        await bot.send_message(chat_id=owner, disable_notification=True, disable_web_page_preview=True,
+                               text=f"📘 Facebook komentga javob yozildi\n{who}: «{ev.get('text', '')[:300]}»\n→ {ev.get('reply', '')}")
+    elif t == "chat_approval":
+        text = (f"📘💬 Messenger: ruxsat kerak\n{who}\n{ev.get('reason') or ''}\nMijoz: «{ev.get('message', '')}»\n"
+                f"→ {ev.get('text', '')}\nYuborish: Jarvis HUD > Facebook")
+        msg = await bot.send_message(chat_id=owner, text=text)
+        fb_chat.set_message_id(ev["key"], msg.message_id)
+    elif t == "chat_test":
+        await bot.send_message(chat_id=owner, text=f"📘💬🧪 Messenger TEST (yuborilmadi)\n{who}: «{ev.get('message', '')}»\n→ {ev.get('text', '')}")
+    elif t == "chat_sent":
+        await bot.send_message(chat_id=owner, disable_notification=not ev.get("reason"),
+                               text=f"📘💬 Messenger javobi yuborildi\n{who}: «{ev.get('message', '')}»\n→ {ev.get('text', '')}")
+    elif t == "chat_error":
+        await bot.send_message(chat_id=owner, text=f"⚠️ Messenger javobi yuborilmadi ({who}): {ev.get('error')}")
+
+
+async def facebook_tick(app):
+    owner = get_owner_id()
+    if owner is None or fb_comments is None or not fbapi.is_configured():
+        return
+    bot = app.bot
+    with accounts.use(accounts.MAIN):
+        try:
+            for system, run in ((fb_comments, fb_comments.run_once), (fb_chat, fb_chat.run_once)):
+                if system is None or system.mode == "off":
+                    continue
+                events = await asyncio.to_thread(run)
+                for ev in events:
+                    brain.log_event(ev)
+                    try:
+                        await notify_fb_event(bot, owner, ev)
+                    except Exception:
+                        logger.exception("Facebook voqeasini yuborib bo'lmadi.")
+        except FacebookError as e:
+            if e.fatal:
+                await alert_owner(bot, owner, "fb_fatal", "⚠️ Facebook: " + str(e), every_hours=12)
+            else:
+                logger.warning("Facebook vaqtinchalik xatosi: %s", e)
+        except AIError as e:
+            logger.warning("Facebook: AI xatosi: %s", e)
+
+
+async def facebook_loop(app):
+    """Facebook fon sikli. Webhook voqeasi kelsa (facebook_page.wake) darrov ishlaydi, aks holda har CHECK_EVERY_SEC."""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await facebook_tick(app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Facebook fon jarayonida kutilmagan xato.")
+        await asyncio.to_thread(facebook_page.wake.wait, CHECK_EVERY_SEC)
+        facebook_page.wake.clear()
+
+
+@owner_only
+async def facebook_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/facebook [on|test|off] — Facebook sahifa komentlariga javob rejimi."""
+    if fb_comments is None:
+        await update.message.reply_text("Facebook uchun Gemini kerak (AI_PROVIDER=gemini).")
+        return
+    if context.args:
+        mode = context.args[0].lower()
+        if mode not in FB_TEST_TEXT:
+            await update.message.reply_text("Rejimlar: /facebook on | /facebook test | /facebook off")
+            return
+        fb_comments.set_mode(mode)
+    st = fb_comments.status()
+    lines = [f"📘 Facebook komentlari: {FB_TEST_TEXT[st['mode']]}",
+             f"Bugun yuborildi: {st['sent_today']} / {st['limit_day']}", f"Ruxsat kutayotgan: {st['pending']}"]
+    if not fbapi.is_configured():
+        lines.append("\n⚠️ Facebook ulanmagan (FACEBOOK_PAGE_TOKEN yo'q).")
+    lines.append("\nMessenger: /fbchat on | test | approve | off")
+    await update.message.reply_text("\n".join(lines))
+
+
+@owner_only
+async def fbchat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/fbchat [on|auto|approve|test|off] — Messenger yozishmalariga javob rejimi."""
+    if fb_chat is None:
+        await update.message.reply_text("Facebook uchun Gemini kerak (AI_PROVIDER=gemini).")
+        return
+    if context.args:
+        mode = context.args[0].lower()
+        if mode not in ("on", "auto", "approve", "test", "off"):
+            await update.message.reply_text("Rejimlar: /fbchat on | test | approve | off")
+            return
+        fb_chat.set_mode(mode)
+    st = fb_chat.status()
+    await update.message.reply_text(f"📘💬 Messenger rejimi: {st['mode']}\nRuxsat kutayotgan: {st['pending']}\n"
+                                    "Faqat narx so'ragan mijozlarga javob beriladi, 24 soatlik oyna saqlanadi.")
+
+
 async def instagram_loop(app):
     await asyncio.sleep(20)
     while True:
@@ -1769,6 +1891,8 @@ async def post_init(app):
             BotCommand("yt", "YouTube video SEO (sarlavha, teglar)"),
             BotCommand("ytholat", "YouTube holati"),
             BotCommand("autoreply", "Komentlarga javob rejimi"),
+            BotCommand("facebook", "Facebook sahifa komentlari (on/test/off)"),
+            BotCommand("fbchat", "Facebook Messenger javoblari"),
             BotCommand("pending", "Ruxsat kutayotgan komentlar"),
             BotCommand("oyinchoq", "🧸 O'yinchoq profili: komment va direkt"),
             BotCommand("direkt", "Komentdan keyingi direkt"),
@@ -1798,6 +1922,7 @@ async def post_init(app):
         except Exception:
             logger.exception("Mini ilova tugmasini o'rnatib bo'lmadi.")
     app.bot_data["instagram_task"] = asyncio.create_task(instagram_loop(app))
+    app.bot_data["facebook_task"] = asyncio.create_task(facebook_loop(app))
     # Blogerlar boti (Creator Rewards) — CREATOR_BOT_TOKEN bo'lsa ishga tushadi, aks holda hech narsa qilmaydi
     try:
         app.bot_data["creator_app"] = await creator_bot.start_bot(creator_admin_ids)
@@ -1842,6 +1967,8 @@ def build_app(token):
     app.add_handler(CommandHandler("post", post_cmd))
     app.add_handler(CommandHandler("stories", stories_cmd))
     app.add_handler(CommandHandler("autoreply", autoreply_cmd))
+    app.add_handler(CommandHandler("facebook", facebook_cmd))
+    app.add_handler(CommandHandler("fbchat", fbchat_cmd))
     app.add_handler(CommandHandler("pending", pending_cmd))
     app.add_handler(CommandHandler("igtoken", igtoken_cmd))
     app.add_handler(CommandHandler("reklama", reklama_cmd))
@@ -1891,6 +2018,7 @@ def main():
     # Mini ilova uchun kontekst (initData imzosi bot tokeni bilan tekshiriladi)
     webapp.init(jarvis, responder, get_owner_id, token, chat)
     webapp.set_account(TOY, toy_responder, toy_chat)
+    webapp.set_facebook(fb_comments, fb_chat)
 
     # OAuth callback va mini ilova web-serveri
     start_web_server()
