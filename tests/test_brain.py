@@ -153,8 +153,9 @@ def run():
 
     print("\n4) Kuzatuvda topilgan xatolar (19.11)")
     v = auto_reply.assess({"category": "price", "confidence": 0.9, "reply": "Narxi 300 ming so'm"}, "Krasofka")
-    check(v["action"] == "auto" and "300" not in v["reply"] and "direkt" in v["reply"].lower(),
-          "Narx yozilgan javob ruxsatga emas, xavfsiz javob bilan avtomatik ketadi")
+    check(v["action"] == "auto" and "300" not in v["reply"] and "direkt" not in v["reply"].lower()
+          and v["reply"] in auto_reply.KRASOFKA_FALLBACK,
+          "Narx yozilgan javob ruxsatga emas, krasofka uchun direktsiz (razmerli) xavfsiz javob bilan ketadi (T-0018, egasi 4-qoida)")
     rec = ["Yuragingizni quvonchga to'ldirdingiz! Obuna bo'lib, tanishlaringizni belgilang."]
     check(auto_reply.too_similar("Yuragingizni quvonchga to'ldirdingiz! Layk bosing", rec)
           and not auto_reply.too_similar("Rahmat, bizga ham yoqdi 😊", rec), "Takroriy javob aniqlanadi")
