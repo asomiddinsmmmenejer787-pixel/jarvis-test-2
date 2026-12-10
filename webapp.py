@@ -503,23 +503,36 @@ def agent_status(key: str):
                                    "rules": _rules(), "selfheal": selfheal.view()}))
 
 
-@router.post("/agent/{key}/rule")
-def agent_rule_add(key: str, body: dict = Body(default={})):
-    _agent_key(key)
-    text = " ".join(str(body.get("text") or "").split())[:220]
+def _agency_add_rule(text, via):
+    """Agentlik qoidasini qo'shadi (🏢 belgisi bilan). /agent/{key}/rule va agent /api/chat uchun YAGONA yo'l.
+    Tekshiruvlar: uzunlik, komentda narx yo'q, o'xshashi yo'q, 15 ta chegarasi, egasining qoidasi o'chmaydi.
+    Qaytaradi (ok, sabab, matn). Jurnalga qoida matni bilan yoziladi."""
+    text = " ".join(str(text or "").split())[:220]
     if len(text) < 12:
         raise HTTPException(status_code=400, detail="Qoida juda qisqa")
     if selfheal.bad_rule(text):
         raise HTTPException(status_code=400, detail="Egasining qaroriga zid: komentda narx yozilmaydi")
     if any(selfheal._similar(text, x) for x in brain.get_lessons()):
-        return JSONResponse({"ok": False, "reason": "o'xshash qoida bor", "rules": _rules()})
-    brain.add_lesson(AGENCY_PREFIX + text)
+        return False, "o'xshash qoida bor", text
+    try:
+        brain.add_lesson(AGENCY_PREFIX + text)
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Qoidalar chegarasi: egasining qoidalari o'chirilmaydi")
     mine = [x for x in _rules() if x["by"] == "agency"]
     while len(mine) > MAX_AGENCY_RULES:
         brain.delete_lesson(mine[0]["n"])
         mine = [x for x in _rules() if x["by"] == "agency"]
     brain.log_entry(f"Agentlik qoida qo'shdi: {text[:120]}")
-    audit.record("agency", action="rule_add", rule=text)
+    audit.record("agency", action="rule_add", rule=text, via=via)
+    return True, "", text
+
+
+@router.post("/agent/{key}/rule")
+def agent_rule_add(key: str, body: dict = Body(default={})):
+    _agent_key(key)
+    ok, reason, _ = _agency_add_rule(body.get("text"), "agent_rule")
+    if not ok:
+        return JSONResponse({"ok": False, "reason": reason, "rules": _rules()})
     return JSONResponse({"ok": True, "rules": _rules()})
 
 
@@ -704,6 +717,15 @@ async def api_chat(request: Request, x_init_data: str = Header(default="")):
     if ig_token_like(text):
         raise HTTPException(status_code=400, detail="Tokenni bu yerga emas, botga /igtoken bilan yuboring")
 
+    agent = is_agent()   # job oqimida contextvar ko'rinmaydi: oldindan olamiz
+
+    def agency_lesson(rule_text):
+        try:
+            ok, reason, saved = _agency_add_rule(rule_text, "chat")
+        except HTTPException as e:
+            ok, reason, saved = False, e.detail, rule_text
+        return (f"\n📌 Agentlik qoidasi saqlandi: {saved}" if ok else f"\n📌 Qoida saqlanmadi: {reason}")
+
     def work(job):
         responder, chat = _resp(), _chat()
         if responder is not None and not text.startswith("/") and ig.is_configured():
@@ -714,12 +736,12 @@ async def api_chat(request: Request, x_init_data: str = Header(default="")):
                 log.warning("Xabarni tahlil qilib bo'lmadi: %s", e)
                 res = {"kind": "chat"}
             if res.get("kind") == "work":
-                lines, recheck = brain.apply(res, responder, chat)
+                lines, recheck = brain.apply(res, responder, chat, lesson_fn=agency_lesson if agent else None)
                 reply = "\n".join(lines)
                 memory = _ctx["jarvis"].memory
                 memory.add("user", text)
                 memory.add("jarvis", reply)
-                brain.log_entry(f"Egasi (mini ilova): «{text[:100]}»")
+                brain.log_entry(f"{'Agentlik' if agent else 'Egasi'} (mini ilova): «{text[:100]}»")
                 if recheck:
                     def bg():
                         try:

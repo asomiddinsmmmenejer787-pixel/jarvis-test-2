@@ -37,15 +37,37 @@ def get_lessons():
     return list(catalog.load().get("lessons", []))
 
 
+AUTO_PREFIX = "🤖 "     # Jarvis o'zi topgan qoida (selfheal.AUTO_PREFIX bilan bir xil)
+AGENCY_PREFIX = "🏢 "   # agentlik qo'shgan qoida (webapp.AGENCY_PREFIX bilan bir xil)
+
+
+def is_owner_lesson(text):
+    """Prefikssiz qoida = egasining qoidasi."""
+    t = str(text)
+    return not (t.startswith(AUTO_PREFIX) or t.startswith(AGENCY_PREFIX))
+
+
 def add_lesson(text):
+    """Qoida qo'shadi. Chegara (MAX_LESSONS) oshsa: egasining qoidasi HECH QACHON jimgina o'chmaydi.
+    Avval eng eski agentlik/Jarvis qoidasi o'chadi; agar hammasi egasiniki bo'lsa, agentlik/Jarvis qoidasi
+    qo'shilmaydi (ValueError). Egasining o'zi qo'shsa va hammasi egasiniki bo'lsa, eng eskisi o'chadi (avvalgidek)."""
     text = catalog._clean(text, 400)
     if not text:
         raise ValueError("bo'sh ko'rsatma")
     data = catalog.load()
     lessons = data.setdefault("lessons", [])
     if text not in lessons:
+        incoming_owner = is_owner_lesson(text)
+        if len(lessons) >= MAX_LESSONS:
+            victim = next((i for i, x in enumerate(lessons) if not is_owner_lesson(x)), None)
+            if victim is not None:
+                lessons.pop(victim)
+            elif incoming_owner:
+                lessons.pop(0)
+            else:
+                raise ValueError("qoidalar chegarasi: egasining qoidalari o'chirilmaydi")
         lessons.append(text)
-        data["lessons"] = lessons[-MAX_LESSONS:]
+        data["lessons"] = lessons
         catalog.save(data)
     return data["lessons"]
 
@@ -406,7 +428,7 @@ def build_context(responder, chat, memory):
     return "\n".join(st), last_post, hist
 
 
-def apply(res, responder, chat=None):
+def apply(res, responder, chat=None, lesson_fn=None):
     """think() natijasini bajaradi. (egasiga matn qatorlari, qayta tekshiriladigan postlar soni yoki None)."""
     lines = [res.get("reply") or "Tushundim."]
     recheck = None
@@ -419,8 +441,11 @@ def apply(res, responder, chat=None):
         res["lesson"] = ""
     if res.get("lesson"):
         try:
-            add_lesson(res["lesson"])
-            lines.append(f"\n📌 Doimiy qoida qilib saqladim: {res['lesson']}\n(ro'yxat: /qoidalar)")
+            if lesson_fn is not None:   # agentlik: qoida tekshiruvdan o'tib, 🏢 belgisi bilan saqlanadi
+                lines.append(lesson_fn(res["lesson"]))
+            else:
+                add_lesson(res["lesson"])
+                lines.append(f"\n📌 Doimiy qoida qilib saqladim: {res['lesson']}\n(ro'yxat: /qoidalar)")
         except ValueError:
             pass
     if res.get("fact"):
