@@ -122,6 +122,7 @@ class YouTubeCommentResponder:
         self.last_run = None
         self._last_poll = 0.0
         self._channel = ""
+        self._inflight = set()                 # approve() paytida komment bo'yicha qulf
         self._videos = {}                      # video id -> post-shaklidagi dict (kesh)
         self._recent = deque(maxlen=20)
         if self.state.mode is None:
@@ -262,6 +263,7 @@ class YouTubeCommentResponder:
         self._last_poll = now
         if not self._channel:
             self._channel = yt.channel_id()
+        self._resolve_unknown(stats)
         try:
             threads = yt.list_comment_threads(self._channel, _env_int("YT_THREADS_PER_POLL", 50))
         except yt.YouTubeError as e:
@@ -367,24 +369,21 @@ class YouTubeCommentResponder:
             if not yt.can_spend("comments.insert", self.quota_reserve()):
                 self._stop_for_quota(stats)
                 break
-            with self.lock:
-                self.state.attempts[cid] = self.state.attempts.get(cid, 0) + 1
-                self.state.save()
-            try:
-                yt.reply_to_comment(cid, verdict["reply"])
-            except yt.YouTubeError as e:
-                if e.quota:
-                    self._stop_for_quota(stats)
-                    break
-                if e.fatal:
-                    raise
-                stats["send_errors"] += 1
-                A("send_error", category=verdict["category"], reply=verdict["reply"], error=str(e)[:300])
+            outcome = self._send(cid, verdict["reply"], author, info, verdict["category"], stats)
+            if outcome == "quota":
+                self._stop_for_quota(stats)
+                break
+            if outcome == "unclear":
+                stats["unclear"] = stats.get("unclear", 0) + 1
+                A("send_unclear", category=verdict["category"], reply=verdict["reply"])
                 continue
-            with self.lock:
-                self.state.mark(cid, "sent")
-                self.state.add_sent(verdict["category"], author, info["post"])
-                self.state.save()
+            if outcome == "already":
+                stats["mine"] += 1
+                continue
+            if outcome == "failed":
+                stats["send_errors"] += 1
+                A("send_error", category=verdict["category"], reply=verdict["reply"])
+                continue
             stats["sent"] += 1
             A("sent", category=verdict["category"], reply=verdict["reply"])
             events.append({"type": "sent", **info})
@@ -394,6 +393,84 @@ class YouTubeCommentResponder:
                 time.sleep(random.randint(delay_min, delay_max))
         audit.record("run", platform="youtube", **{k: v for k, v in stats.items() if k != "time"})
         return events
+
+    # ----- bir martalik yuborish va noaniq natija -----
+
+    def _our_reply_exists(self, cid):
+        """True/False; tekshirib bo'lmasa None (u holda yuborilmaydi). 1 birlik."""
+        if not yt.can_spend("comments.list", 0):
+            return None
+        try:
+            return bool(yt.has_our_reply(cid, self._channel or yt.channel_id()))
+        except yt.YouTubeError as e:
+            if e.fatal:
+                raise
+            return None
+
+    def _mark_unknown(self, cid, reply):
+        with self.lock:
+            self.state.flags.setdefault("unknown", {})[cid] = {"reply": reply, "t": int(time.time())}
+            self.state.done[cid] = "unknown"
+            self.state.pending.pop(cid, None)
+            self.state.save()
+
+    def _send(self, cid, reply, author, info, category, stats):
+        """comments.insert BIR marta. Qaytaradi: sent | failed | unclear | quota.
+        Oldin urinish bo'lgan (yoki natijasi noaniq) komentga yuborishdan oldin comments.list bilan tekshiriladi."""
+        with self.lock:
+            prior = self.state.attempts.get(cid, 0) > 0 or cid in self.state.flags.get("unknown", {})
+        if prior:
+            exists = self._our_reply_exists(cid)
+            if exists is None:
+                self._mark_unknown(cid, reply)
+                return "unclear"            # tekshirib bo'lmadi: yubormaymiz
+            if exists:
+                self._finish_sent(cid, author, info, category, "sent")
+                return "already"
+        with self.lock:
+            self.state.attempts[cid] = self.state.attempts.get(cid, 0) + 1
+            self.state.save()
+        try:
+            yt.reply_to_comment(cid, reply)
+        except yt.YouTubeError as e:
+            if e.quota:
+                return "quota"
+            if e.unclear:
+                self._mark_unknown(cid, reply)
+                return "unclear"
+            if e.fatal:
+                raise
+            return "failed"
+        self._finish_sent(cid, author, info, category, "sent")
+        return "sent"
+
+    def _finish_sent(self, cid, author, info, category, status):
+        with self.lock:
+            self.state.flags.get("unknown", {}).pop(cid, None)
+            self.state.mark(cid, status)
+            self.state.add_sent(category, author, info.get("post", ""))
+            self.state.save()
+
+    def _resolve_unknown(self, stats, limit=5):
+        """Noaniq natijali komentlar: javobimiz bor bo'lsa 'sent', yo'q bo'lsa qayta ko'rib chiqishga qaytariladi
+        (keyingi yuborishdan oldin yana comments.list tekshiruvi bo'ladi)."""
+        with self.lock:
+            items = list(self.state.flags.get("unknown", {}).items())[:limit]
+        for cid, rec in items:
+            exists = self._our_reply_exists(cid)
+            if exists is None:
+                continue
+            with self.lock:
+                self.state.flags.get("unknown", {}).pop(cid, None)
+                if exists:
+                    self.state.mark(cid, "sent")
+                    self.state.add_sent("", "", "")
+                    stats["resolved_sent"] = stats.get("resolved_sent", 0) + 1
+                elif self.state.attempts.get(cid, 0) >= ar.MAX_ATTEMPTS:
+                    self.state.mark(cid, "gave_up")
+                else:
+                    self.state.done.pop(cid, None)      # javob yo'q: keyingi o'qishda qayta ko'riladi
+                self.state.save()
 
     def _stop_for_quota(self, stats):
         """Kunlik kvota chegarasi: YouTube kuni (Tinch okeani) tugaguncha tekshirish ham, yuborish ham to'xtaydi."""
@@ -426,10 +503,31 @@ class YouTubeCommentResponder:
             return False, "Komentda narx, raqam yoki direkt haqida gap bo'lmaydi: matnni o'zgartiring."
         if not yt.can_spend("comments.insert", 0):
             return False, "Bugungi YouTube kvotasi tugadi, ertaga tiklanadi."
+        with self.lock:
+            if cid in self._inflight:
+                return False, "Bu komment hozir yuborilmoqda, kuting."
+            self._inflight.add(cid)
         try:
-            yt.reply_to_comment(cid, reply)
-        except yt.YouTubeError as e:
-            return False, f"Yuborilmadi: {e}"
+            with self.lock:
+                if cid not in self.state.pending:
+                    return False, "Bu komment allaqachon ko'rib chiqilgan."
+            exists = self._our_reply_exists(cid)     # ikki marta bosish / noaniq oldingi urinish
+            if exists is None:
+                return False, "Javob yozilganmi-yo'qmi tekshirib bo'lmadi, takror yuborilmadi. Birozdan keyin qayta urinib ko'ring."
+            if exists:
+                with self.lock:
+                    self.state.mark(cid, "sent_manual")
+                    self.state.save()
+                return True, "Bu komentga javob allaqachon yozilgan, takror yuborilmadi."
+            try:
+                yt.reply_to_comment(cid, reply)
+            except yt.YouTubeError as e:
+                if e.unclear:
+                    return False, "Yuborish natijasi noaniq (timeout/xato). Qayta bosilganda avval tekshiriladi, takror ketmaydi."
+                return False, f"Yuborilmadi: {e}"
+        finally:
+            with self.lock:
+                self._inflight.discard(cid)
         if text and reply != item.get("reply"):
             audit.record("owner_edit", where="comment", platform="youtube", customer=item.get("text", ""),
                          draft=item.get("reply", ""), owner=reply, category=item.get("category", ""))

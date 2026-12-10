@@ -51,12 +51,17 @@ class Env:
         yt._update(refresh_token="rt", channel_id=CH, quota={"day": yt._pacific_day(), "used": 0})
         yt.list_comment_threads = self.list_threads
         yt.reply_to_comment = self.reply
+        yt.has_our_reply = self.has_reply
         yt.get_video = lambda vid: {"snippet": {"title": "Rolikli krossovka", "description": "", "publishedAt": NOW}}
 
     def list_threads(self, channel, n=50):
         yt._spend("commentThreads.list")
         self.listed += 1
         return list(self.threads)
+
+    def has_reply(self, parent, channel):
+        yt._spend("comments.list")
+        return any(p == parent for p, _ in self.sent)
 
     def reply(self, parent, text):
         yt._spend("comments.insert")

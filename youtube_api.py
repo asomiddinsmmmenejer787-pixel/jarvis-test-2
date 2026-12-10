@@ -39,7 +39,9 @@ OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 TIMEOUT = 30
 DAILY_QUOTA = int(os.environ.get("YT_DAILY_QUOTA", "10000") or 10000)
 COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50,
-        "commentThreads.list": 1, "comments.insert": 50}
+        "commentThreads.list": 1, "comments.list": 1, "comments.insert": 50}
+# Bir marta yuboriladigan (idempotent bo'lmagan) so'rovlar: timeout/5xx'da qayta urinilmaydi (T-0021)
+NO_RETRY_OPS = {"comments.insert"}
 
 _lock = threading.Lock()
 
@@ -47,10 +49,12 @@ _lock = threading.Lock()
 class YouTubeError(RuntimeError):
     """fatal=True: kalit/token yaroqsiz, odam aralashuvisiz tuzalmaydi."""
 
-    def __init__(self, message, fatal=False, quota=False):
+    def __init__(self, message, fatal=False, quota=False, unclear=False):
         super().__init__(message)
         self.fatal = fatal
         self.quota = quota
+        # unclear=True: yozuvchi so'rov (POST) natijasi noaniq (timeout/5xx): YouTube uni qabul qilgan bo'lishi mumkin
+        self.unclear = unclear
 
 
 # ---------- saqlash ----------
@@ -301,10 +305,16 @@ def _request(method, path, op, params=None, body=None, oauth=False):
         params["key"] = key
 
     last = None
+    once = op in NO_RETRY_OPS
     for attempt in range(3):
         try:
             r = requests.request(method, f"{BASE}/{path}", params=params, json=body, headers=headers, timeout=TIMEOUT)
         except requests.RequestException as e:
+            if once:
+                # so'rov YouTube'ga yetgan bo'lishi mumkin: kvotaga baribir yoziladi, qayta yuborilmaydi
+                _spend(op)
+                raise YouTubeError(f"YouTube bilan bog'lanib bo'lmadi ({type(e).__name__}), natija noaniq",
+                                   unclear=True)
             last = YouTubeError(f"YouTube bilan bog'lanib bo'lmadi ({type(e).__name__})")
             time.sleep(2 * (attempt + 1))
             continue
@@ -317,6 +327,8 @@ def _request(method, path, op, params=None, body=None, oauth=False):
             return data
         text = _error_text(data, r.status_code)
         if r.status_code >= 500:
+            if once:
+                raise YouTubeError(text + " (natija noaniq)", unclear=True)
             last = YouTubeError(text)
             time.sleep(2 * (attempt + 1))
             continue
@@ -495,8 +507,18 @@ def list_comment_threads(channel, max_results=50):
     return out
 
 
+def has_our_reply(parent_id, channel):
+    """parentId komentida bizning kanalimizdan javob bormi (comments.list, 1 birlik). Noaniq natijadan keyin
+    qayta yuborishdan oldin tekshiriladi."""
+    data = _request("GET", "comments", "comments.list",
+                    {"part": "snippet", "parentId": parent_id, "maxResults": 100, "textFormat": "plainText"},
+                    oauth=True)
+    return any(((it.get("snippet") or {}).get("authorChannelId") or {}).get("value") == channel
+               for it in data.get("items") or [])
+
+
 def reply_to_comment(parent_id, text):
-    """Komentga kanal nomidan javob (50 birlik)."""
+    """Komentga kanal nomidan javob (50 birlik). QAYTA URINMAYDI: timeout/5xx'da YouTubeError(unclear=True)."""
     _request("POST", "comments", "comments.insert", {"part": "snippet"},
              body={"snippet": {"parentId": parent_id, "textOriginal": text}}, oauth=True)
     return True
