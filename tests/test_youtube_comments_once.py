@@ -146,10 +146,13 @@ def main():
     r.state.pending["a2"]["reply"] = "Fikringiz uchun rahmat, hurmat bilan"
     srv.mode = "timeout_delivered"
     ok, msg = r.approve("a2", founder_ok=True)
-    check(not ok and "noaniq" in msg and "a2" in r.state.pending, "approve timeout: noaniq, navbatda qoladi")
+    check(not ok and "noaniq" in msg and "a2" not in r.state.pending
+          and r.state.done.get("a2") == "unknown", "approve timeout: 'noaniq' deb belgilandi, navbatdan chiqdi")
     srv.mode = "ok"
     ok, msg = r.approve("a2", founder_ok=True)
-    check(ok and srv.posts.count("a2") == 1 and "a2" not in r.state.pending, "approve qayta bosilsa takror yo'q (1 ta)")
+    check(not ok and srv.posts.count("a2") == 1, "approve qayta bosilsa takror yo'q (1 ta)")
+    r.run_once(force=True)
+    check(r.state.done.get("a2") == "sent" and srv.posts.count("a2") == 1, "a2: comments.list bilan 'sent' deb hal qilindi")
     srv, r = setup([("a3", "ahmoq ekansizlar")])
     r.run_once(force=True)
     r.state.pending["a3"]["reply"] = "Fikringiz uchun rahmat, hurmat bilan"
@@ -157,7 +160,46 @@ def main():
     ok, _ = r.approve("a3", founder_ok=True)
     srv.mode = "ok"
     ok2, _ = r.approve("a3", founder_ok=True)
-    check(not ok and ok2 and srv.posts.count("a3") == 1, "approve 503 (yetmagan): qayta bosilganda aynan bitta")
+    check(not ok and not ok2 and srv.posts.count("a3") == 0, "approve 503 (yetmagan): noaniq, avto yubormaydi")
+    r.run_once(force=True)
+    r.run_once(force=True)
+    if "a3" in r.state.pending:
+        r.state.pending["a3"]["reply"] = "Fikringiz uchun rahmat, hurmat bilan"
+        ok3, _ = r.approve("a3", founder_ok=True)
+        check(ok3 and srv.posts.count("a3") == 1, "a3: tekshiruvdan keyin Founder qayta tasdiqlaganda aynan bitta")
+
+    # RACE (auditor): birinchi yuborish tugadi, state.mark'dan oldin ikkinchi so'rov keladi,
+    # comments.list esa yangi javobni hali ko'rsatmaydi -> POST soni 1 qolishi shart
+    srv, r = setup([("a5", "ahmoq ekansizlar")])
+    r.run_once(force=True)
+    r.state.pending["a5"]["reply"] = "Fikringiz uchun rahmat, hurmat bilan"
+    orig_req = srv.request
+
+    def lagging(method, url, params=None, json=None, headers=None, timeout=None):
+        if url.endswith("/comments") and method == "GET":
+            return Resp({"items": []})
+        return orig_req(method, url, params=params, json=json, headers=headers, timeout=timeout)
+    requests.request = lagging
+    gate = threading.Event()
+    orig_rec = yc.audit.record
+
+    def slow_record(*a, **k):
+        if k.get("action") == "sent_manual":
+            gate.set()
+            time.sleep(0.4)
+        return orig_rec(*a, **k)
+    yc.audit.record = slow_record
+    try:
+        res5 = []
+        t1 = threading.Thread(target=lambda: res5.append(r.approve("a5", founder_ok=True)))
+        t1.start()
+        gate.wait(5)
+        res5.append(r.approve("a5", founder_ok=True))
+        t1.join()
+    finally:
+        yc.audit.record = orig_rec
+    check(srv.posts.count("a5") == 1, "race: mark'dan oldingi ikkinchi so'rov -> POST 1 ta")
+    check(sum(1 for ok, _ in res5 if ok) == 1, "race: aynan bitta so'rov ok=True")
 
     # approve: parallel
     srv, r = setup([("a4", "ahmoq ekansizlar")])

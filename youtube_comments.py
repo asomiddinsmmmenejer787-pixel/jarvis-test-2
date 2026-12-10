@@ -507,6 +507,7 @@ class YouTubeCommentResponder:
             if cid in self._inflight:
                 return False, "Bu komment hozir yuborilmoqda, kuting."
             self._inflight.add(cid)
+        sent = False
         try:
             with self.lock:
                 if cid not in self.state.pending:
@@ -518,25 +519,32 @@ class YouTubeCommentResponder:
                 with self.lock:
                     self.state.mark(cid, "sent_manual")
                     self.state.save()
-                return True, "Bu komentga javob allaqachon yozilgan, takror yuborilmadi."
+                return False, "Bu komentga javob allaqachon yozilgan, takror yuborilmadi."
             try:
                 yt.reply_to_comment(cid, reply)
             except yt.YouTubeError as e:
                 if e.unclear:
-                    return False, "Yuborish natijasi noaniq (timeout/xato). Qayta bosilganda avval tekshiriladi, takror ketmaydi."
+                    # holat _inflight bo'shatilishidan OLDIN yoziladi: pending'dan chiqadi, keyingi so'rov yubormaydi
+                    self._mark_unknown(cid, reply)
+                    return False, "Yuborish natijasi noaniq (timeout/xato). Komment 'noaniq' deb belgilandi: avto-tekshiruv comments.list bilan hal qiladi, takror yuborilmaydi."
                 return False, f"Yuborilmadi: {e}"
+            # muvaffaqiyat: holat _inflight bo'shatilishidan OLDIN, lock ostida yoziladi
+            with self.lock:
+                self.state.flags.get("unknown", {}).pop(cid, None)
+                self.state.mark(cid, "sent_manual")
+                self.state.save()
+            sent = True
         finally:
             with self.lock:
                 self._inflight.discard(cid)
+        if not sent:
+            return False, "Yuborilmadi."
         if text and reply != item.get("reply"):
             audit.record("owner_edit", where="comment", platform="youtube", customer=item.get("text", ""),
                          draft=item.get("reply", ""), owner=reply, category=item.get("category", ""))
         audit.record("comment", platform="youtube", action="sent_manual", cid=cid, post=item.get("post", ""),
                      user=item.get("username", ""), text=item.get("text", ""), reply=reply,
                      category=item.get("category", ""))
-        with self.lock:
-            self.state.mark(cid, "sent_manual")
-            self.state.save()
         return True, f"Javob yuborildi: {reply}"
 
     def reject(self, cid):
