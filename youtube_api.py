@@ -38,7 +38,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 TIMEOUT = 30
 DAILY_QUOTA = int(os.environ.get("YT_DAILY_QUOTA", "10000") or 10000)
-COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50}
+COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50,
+        "commentThreads.list": 1, "comments.insert": 50}
 
 _lock = threading.Lock()
 
@@ -110,6 +111,12 @@ def _spend(op):
 def quota_used():
     q = _load().get("quota") or {}
     return int(q.get("used", 0)) if q.get("day") == _pacific_day() else 0
+
+
+def can_spend(op, reserve=0):
+    """Kunlik kvotada `op` uchun joy bormi (reserve: boshqa ishlar uchun qoldiriladigan birliklar).
+    Komment avto-javobi shu bilan chegaraga yetganda to'xtaydi (T-0021)."""
+    return quota_used() + COST.get(op, 1) <= DAILY_QUOTA - max(0, int(reserve))
 
 
 # ---------- API kalit ----------
@@ -447,6 +454,51 @@ def update_video_metadata(video_id, title=None, description=None, tags=None):
         if sn.get(keep):
             snippet[keep] = sn[keep]
     _request("PUT", "videos", "videos.update", {"part": "snippet"}, body={"id": video_id, "snippet": snippet}, oauth=True)
+    return True
+
+
+# ---------- kommentlar (T-0021) ----------
+
+def channel_id():
+    """Ulangan kanal id'si (saqlangan; bo'lmasa channels.list bilan bir marta olinadi)."""
+    cid = _load().get("channel_id")
+    if cid:
+        return cid
+    ch = my_channel()
+    _update(channel_id=ch.get("id"), channel_title=(ch.get("snippet") or {}).get("title", ""))
+    return ch.get("id")
+
+
+def list_comment_threads(channel, max_results=50):
+    """Kanalning barcha videolaridagi eng yangi komment ipları (1 birlik). Har biri: id, videoId,
+    muallif, matn, vaqt, javoblar soni va (bor bo'lsa) o'zimiz javob yozganmiz."""
+    data = _request("GET", "commentThreads", "commentThreads.list", {
+        "part": "snippet,replies", "allThreadsRelatedToChannelId": channel, "order": "time",
+        "maxResults": max(1, min(100, int(max_results))), "textFormat": "plainText"}, oauth=True)
+    out = []
+    for it in data.get("items") or []:
+        top = ((it.get("snippet") or {}).get("topLevelComment") or {})
+        sn = top.get("snippet") or {}
+        replies = ((it.get("replies") or {}).get("comments")) or []
+        mine = any(((r.get("snippet") or {}).get("authorChannelId") or {}).get("value") == channel
+                   for r in replies)
+        out.append({
+            "id": top.get("id") or it.get("id"),
+            "video_id": sn.get("videoId") or (it.get("snippet") or {}).get("videoId") or "",
+            "username": sn.get("authorDisplayName") or "",
+            "author_channel": (sn.get("authorChannelId") or {}).get("value") or "",
+            "text": sn.get("textDisplay") or sn.get("textOriginal") or "",
+            "timestamp": sn.get("publishedAt") or "",
+            "reply_count": int((it.get("snippet") or {}).get("totalReplyCount") or 0),
+            "replied_by_us": mine,
+        })
+    return out
+
+
+def reply_to_comment(parent_id, text):
+    """Komentga kanal nomidan javob (50 birlik)."""
+    _request("POST", "comments", "comments.insert", {"part": "snippet"},
+             body={"snippet": {"parentId": parent_id, "textOriginal": text}}, oauth=True)
     return True
 
 
