@@ -130,7 +130,7 @@ def set_api_key(key):
     try:
         r = requests.get(
             f"{BASE}/videos",
-            params={"part": "id", "chart": "mostPopular", "regionCode": "UZ", "maxResults": 1, "key": key},
+            params={"part": "id", "chart": "mostPopular", "regionCode": "US", "maxResults": 1, "key": key},
             timeout=TIMEOUT,
         )
         body = r.json()
@@ -385,21 +385,29 @@ def my_channel():
     return items[0]
 
 
-def search_niche(query, days=180, limit=10, region="UZ"):
+def search_niche(query, days=180, limit=10, region=None):
     """Nishadagi eng ko'p ko'rilgan videolar (sarlavha, teglar, ko'rishlar). 101+ kvota birligi."""
     query = (query or "").strip()[:100]
     if not query:
         return []
     after = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    found = _request("GET", "search", "search", {
+    params = {
         "part": "id",
         "q": query,
         "type": "video",
         "order": "viewCount",
         "publishedAfter": after,
-        "regionCode": region,
         "maxResults": max(1, min(limit, 25)),
-    })
+    }
+    # YouTube O'zbekistonni (UZ) region sifatida qabul qilmaydi: region ixtiyoriy,
+    # o'rniga til bo'yicha ustunlik beriladi.
+    region = (region if region is not None else os.environ.get("YT_REGION", "")).strip().upper()
+    if region and region != "UZ":
+        params["regionCode"] = region
+    lang = (os.environ.get("YT_LANG", "uz") or "").strip()
+    if lang:
+        params["relevanceLanguage"] = lang
+    found = _request("GET", "search", "search", params)
     ids = [it["id"]["videoId"] for it in found.get("items") or [] if (it.get("id") or {}).get("videoId")]
     if not ids:
         return []
