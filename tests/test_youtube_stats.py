@@ -42,11 +42,13 @@ def ago(days):
 
 UC_OWN = "UC" + "a" * 22
 UC_RIV = "UC" + "b" * 22
+UC_NEW = "UC" + "c" * 22
 VIDS = {
     UC_OWN: [("v1", "Rolikli krossovka sharhi", 3, ["rolik", "krossovka"], 9000),
              ("v2", "Rolikli krossovka tanlash", 10, ["rolik"], 6000),
              ("v3", "Samokat sinovi", 20, ["samokat"], 300),
              ("v4", "Eski video", 200, [], 50)],
+    UC_NEW: [("n1", "Yangi kanal videosi", 2, [], 10)],
     UC_RIV: [("r1", "Raqib o'yinchoq", 5, ["o'yinchoq"], 70000)],
 }
 calls = []
@@ -226,6 +228,19 @@ def run():
     yt._update(quota={"day": yt._pacific_day(), "used": 0})
     yt._spend("comments.insert")
     check(yt.quota_used() == 50, "komment javobi ham shu hisoblagichga yozildi")
+    print("\n7b) Owner kanali o'zgarganda eski kesh tozalanadi")
+    yt._update(quota={"day": yt._pacific_day(), "used": 0})
+    ys.set_own_channel(UC_OWN)
+    ys.own(True)
+    check(ys.own()["channel"]["id"] == UC_OWN, "eski kanal keshlandi")
+    ys.set_own_channel(UC_NEW)
+    check("own" not in (ys._load().get("cache") or {}), "set_own_channel eski keshni o'chirdi")
+    r = c.get("/api/youtube/overview", headers=H).json()
+    check(r["channel"]["id"] == UC_NEW, "HUD yangi kanalni ko'rsatadi")
+    ys.own(True)  # yangi kanal keshda
+    ys._mutate(lambda d: d.__setitem__("own_channel", UC_OWN))   # env/qo'lda o'zgarish: kesh yangi kanalniki
+    check(ys.own()["channel"]["id"] == UC_OWN, "kesh boshqa kanalniki bo'lsa majburan yangilanadi")
+
     print("\n8) HUD sahifasi")
     html = c.get("/app").text
     check('id="v-yt"' in html and "go('yt')" in html and "loadYoutube" in html, "HUD'da YouTube bo'limi bor")

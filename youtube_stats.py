@@ -116,7 +116,12 @@ def set_own_channel(ref):
     if not parsed:
         raise yt.YouTubeError("Kanal manzili tushunarsiz (UC... ID, @handle yoki havola kerak)")
     ch = resolve_channel(*parsed)
-    _mutate(lambda d: d.__setitem__("own_channel", ch["id"]))
+    def put(d):
+        old = d.get("own_channel")
+        d["own_channel"] = ch["id"]
+        if (old or "").lower() != ch["id"].lower():
+            (d.get("cache") or {}).pop("own", None)   # eski kanal statistikasi ko'rinmasin
+    _mutate(put)
     return ch
 
 
@@ -300,7 +305,12 @@ def _own_data():
 
 
 def own(refresh=False):
-    return _cached("own", OWN_TTL, _own_data, refresh)
+    d = _cached("own", OWN_TTL, _own_data, refresh)
+    cid = own_channel_id()
+    if cid and (d.get("channel") or {}).get("id", "").lower() != cid.lower():
+        # kesh boshqa kanalniki (env/OAuth orqali o'zgargan): majburan yangilash
+        d = _cached("own", OWN_TTL, _own_data, True)
+    return d
 
 
 def overview(refresh=False):
