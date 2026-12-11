@@ -231,7 +231,10 @@ def add_rule(text):
         return None   # 29.11: "oxirgi postdagi ..." qoida keyingi postga o'tib ketadi - umumiy qoida bo'lmaydi
     if any(_similar(text, x) for x in brain.get_lessons()):
         return None
-    brain.add_lesson(AUTO_PREFIX + text)
+    try:
+        brain.add_lesson(AUTO_PREFIX + text)
+    except ValueError:
+        return None   # qoidalar chegarasi: egasining qoidasi o'chirilmaydi
     autos = auto_rules()
     while len(autos) > MAX_AUTO_RULES:
         brain.delete_lesson(autos[0][0])

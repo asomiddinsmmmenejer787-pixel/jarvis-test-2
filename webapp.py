@@ -35,6 +35,8 @@ import analytics
 import audit
 import brain
 import followers_live
+import youtube_api
+import youtube_stats
 import selfheal
 import reel_sources
 import catalog
@@ -45,10 +47,17 @@ from instagram_api import InstagramError
 
 log = logging.getLogger("webapp")
 
-async def _account_dep(x_account: str = Header(default="")):
+async def _account_dep(request: Request, x_account: str = Header(default=""), x_init_data: str = Header(default="")):
     """HUD tepasida tanlangan profil (X-Account: main | toy). Shu so'rovdagi Instagram, do'kon,
     xotira va komentlar shu akkauntga tegishli bo'ladi."""
     accounts.set_current(x_account)
+    # Agentlik (Nexora) o'zgartirgan har bir narsa jurnalda ko'rinsin
+    if request.method != "GET" and str(x_init_data).startswith("agent:") and agent_from_init_data(x_init_data):
+        try:
+            audit.record("agency", action="hud", method=request.method, path=request.url.path,
+                         account=accounts.current())
+        except Exception as e:  # noqa: BLE001
+            log.warning("Agentlik amali jurnalga yozilmadi: %s", e)
 
 
 router = APIRouter(dependencies=[Depends(_account_dep)])
@@ -64,6 +73,15 @@ _cache = {}
 
 def init(jarvis, responder, get_owner_id, bot_token, chat=None):
     _ctx.update(jarvis=jarvis, responder=responder, get_owner_id=get_owner_id, bot_token=bot_token, chat=chat)
+
+
+def set_youtube(responder):
+    """YouTube komentlariga javob tizimini ulaydi (T-0021)."""
+    _ctx["youtube_comments"] = responder
+
+
+def _ytc():
+    return _ctx.get("youtube_comments")
 
 
 def set_account(acc, responder, chat=None):
@@ -120,7 +138,36 @@ def verify_init_data(init_data, bot_token, max_age=INIT_DATA_MAX_AGE):
     return user if isinstance(user, dict) and user.get("id") else None
 
 
+# 10.12 (Founder): Jarvis'ni Nexora PM to'liq boshqaradi. Agentlik HUD'dagi har bir /api amalini egasi kabi
+# chaqira oladi: X-Init-Data = "agent:<kuzatuv kaliti>". Har bir o'zgartiruvchi so'rov audit jurnaliga yoziladi.
+# Ikki chegara egasida qoladi: (1) egasining o'z qoidalari (faqat /agent/... orqali, himoyalangan);
+# (2) ruxsat kutayotgan koment/direktni yuborish faqat Founder "ha" deganda: body.founder_ok = true.
+AGENT_AUTH_PREFIX = "agent:"
+_is_agent = contextvars.ContextVar("jarvis_is_agent", default=False)
+
+
+def agent_from_init_data(init_data):
+    """'agent:<kalit>' bo'lsa va kalit to'g'ri bo'lsa True."""
+    raw = str(init_data or "")
+    return raw.startswith(AGENT_AUTH_PREFIX) and audit.key_ok(raw[len(AGENT_AUTH_PREFIX):])
+
+
+def is_agent():
+    return _is_agent.get()
+
+
+def require_founder_ok(body):
+    """Agentlik ruxsat kutayotgan narsani yuborishi uchun Founder'ning o'z "ha"si kerak."""
+    if is_agent() and body.get("founder_ok") is not True:
+        raise HTTPException(status_code=403, detail="Founder 'ha' demaguncha agentlik yubora olmaydi (founder_ok)")
+
+
 def require_owner(init_data):
+    if agent_from_init_data(init_data):
+        _is_agent.set(True)
+        owner = _ctx["get_owner_id"]() if _ctx["get_owner_id"] else None
+        return {"id": owner or 0, "agent": True}
+    _is_agent.set(False)
     user = verify_init_data(init_data, _ctx["bot_token"])
     if user is None:
         raise HTTPException(status_code=401, detail="Telegram orqali oching")
@@ -467,23 +514,36 @@ def agent_status(key: str):
                                    "rules": _rules(), "selfheal": selfheal.view()}))
 
 
-@router.post("/agent/{key}/rule")
-def agent_rule_add(key: str, body: dict = Body(default={})):
-    _agent_key(key)
-    text = " ".join(str(body.get("text") or "").split())[:220]
+def _agency_add_rule(text, via):
+    """Agentlik qoidasini qo'shadi (🏢 belgisi bilan). /agent/{key}/rule va agent /api/chat uchun YAGONA yo'l.
+    Tekshiruvlar: uzunlik, komentda narx yo'q, o'xshashi yo'q, 15 ta chegarasi, egasining qoidasi o'chmaydi.
+    Qaytaradi (ok, sabab, matn). Jurnalga qoida matni bilan yoziladi."""
+    text = " ".join(str(text or "").split())[:220]
     if len(text) < 12:
         raise HTTPException(status_code=400, detail="Qoida juda qisqa")
     if selfheal.bad_rule(text):
         raise HTTPException(status_code=400, detail="Egasining qaroriga zid: komentda narx yozilmaydi")
     if any(selfheal._similar(text, x) for x in brain.get_lessons()):
-        return JSONResponse({"ok": False, "reason": "o'xshash qoida bor", "rules": _rules()})
-    brain.add_lesson(AGENCY_PREFIX + text)
+        return False, "o'xshash qoida bor", text
+    try:
+        brain.add_lesson(AGENCY_PREFIX + text)
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Qoidalar chegarasi: egasining qoidalari o'chirilmaydi")
     mine = [x for x in _rules() if x["by"] == "agency"]
     while len(mine) > MAX_AGENCY_RULES:
         brain.delete_lesson(mine[0]["n"])
         mine = [x for x in _rules() if x["by"] == "agency"]
     brain.log_entry(f"Agentlik qoida qo'shdi: {text[:120]}")
-    audit.record("agency", action="rule_add", rule=text)
+    audit.record("agency", action="rule_add", rule=text, via=via)
+    return True, "", text
+
+
+@router.post("/agent/{key}/rule")
+def agent_rule_add(key: str, body: dict = Body(default={})):
+    _agent_key(key)
+    ok, reason, _ = _agency_add_rule(body.get("text"), "agent_rule")
+    if not ok:
+        return JSONResponse({"ok": False, "reason": reason, "rules": _rules()})
     return JSONResponse({"ok": True, "rules": _rules()})
 
 
@@ -668,6 +728,15 @@ async def api_chat(request: Request, x_init_data: str = Header(default="")):
     if ig_token_like(text):
         raise HTTPException(status_code=400, detail="Tokenni bu yerga emas, botga /igtoken bilan yuboring")
 
+    agent = is_agent()   # job oqimida contextvar ko'rinmaydi: oldindan olamiz
+
+    def agency_lesson(rule_text):
+        try:
+            ok, reason, saved = _agency_add_rule(rule_text, "chat")
+        except HTTPException as e:
+            ok, reason, saved = False, e.detail, rule_text
+        return (f"\n📌 Agentlik qoidasi saqlandi: {saved}" if ok else f"\n📌 Qoida saqlanmadi: {reason}")
+
     def work(job):
         responder, chat = _resp(), _chat()
         if responder is not None and not text.startswith("/") and ig.is_configured():
@@ -678,12 +747,12 @@ async def api_chat(request: Request, x_init_data: str = Header(default="")):
                 log.warning("Xabarni tahlil qilib bo'lmadi: %s", e)
                 res = {"kind": "chat"}
             if res.get("kind") == "work":
-                lines, recheck = brain.apply(res, responder, chat)
+                lines, recheck = brain.apply(res, responder, chat, lesson_fn=agency_lesson if agent else None)
                 reply = "\n".join(lines)
                 memory = _ctx["jarvis"].memory
                 memory.add("user", text)
                 memory.add("jarvis", reply)
-                brain.log_entry(f"Egasi (mini ilova): «{text[:100]}»")
+                brain.log_entry(f"{'Agentlik' if agent else 'Egasi'} (mini ilova): «{text[:100]}»")
                 if recheck:
                     def bg():
                         try:
@@ -798,6 +867,66 @@ async def api_comments_saving(request: Request, x_init_data: str = Header(defaul
     return {"status": responder.status()}
 
 
+# ---------- YouTube komentlari (T-0021) ----------
+
+def _ytc_required():
+    r = _ytc()
+    if r is None:
+        raise HTTPException(status_code=400, detail="YouTube komentga javob tizimi o'chiq")
+    return r
+
+
+@router.get("/api/youtube/comments")
+def api_youtube_comments(x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    r = _ytc()
+    if r is None:
+        return {"enabled": False}
+    return JSONResponse(_jsonable({"enabled": True, "status": r.status(), "pending": r.get_pending()}))
+
+
+@router.post("/api/youtube/comments/mode")
+async def api_youtube_comments_mode(request: Request, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    r = _ytc_required()
+    mode = str((await request.json()).get("mode", ""))
+    if mode not in ("on", "off", "test"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri rejim")
+    r.set_mode(mode)
+    brain.log_entry(f"YouTube komentga javob rejimi: {mode}")
+    return {"status": r.status()}
+
+
+@router.post("/api/youtube/comments/limit")
+async def api_youtube_comments_limit(request: Request, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    r = _ytc_required()
+    try:
+        n = int((await request.json()).get("limit"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Limit raqam bo'lsin")
+    n = r.set_day_limit(n)
+    brain.log_entry(f"YouTube kunlik javob limiti {n} ga o'zgartirildi")
+    return {"status": r.status()}
+
+
+@router.post("/api/youtube/comments/{cid}")
+def api_youtube_comments_action(cid: str, body: dict, x_init_data: str = Header(default="")):
+    """Ruxsat navbati: "send" faqat founder_ok=true bilan (Founder'ning o'z "ha"si), "skip" javobsiz qoldiradi."""
+    require_owner(x_init_data)
+    r = _ytc_required()
+    action = body.get("action")
+    if action == "send":
+        if body.get("founder_ok") is not True:
+            raise HTTPException(status_code=403, detail="Yuborish uchun founder_ok: true kerak (Founder'ning o'z tasdig'i)")
+        ok, msg = r.approve(cid, (body.get("text") or "").strip() or None, founder_ok=True)
+    elif action == "skip":
+        ok, msg = r.reject(cid)
+    else:
+        raise HTTPException(status_code=400, detail="Noma'lum amal")
+    return {"ok": ok, "message": msg}
+
+
 @router.get("/api/ads")
 def api_ads(period: str = "7", x_init_data: str = Header(default="")):
     require_owner(x_init_data)
@@ -809,6 +938,87 @@ def api_ads(period: str = "7", x_init_data: str = Header(default="")):
     except ads_api.AdsError as e:
         return {"connected": True, "error": str(e)}
     return JSONResponse(_jsonable({"connected": True, **data}))
+
+
+
+# ---------- YouTube statistikasi (faqat o'qish) ----------
+
+def _yt_owner(x_init_data):
+    """HUD egasi (Telegram imzosi) yoki agentlik kaliti: X-Init-Data = 'agent:<kuzatuv kaliti>'."""
+    raw = str(x_init_data or "")
+    if raw.startswith("agent:") and audit.key_ok(raw[len("agent:"):]):
+        return {"agent": True}
+    return require_owner(x_init_data)
+
+
+def _yt_call(fn, *a, **kw):
+    if not youtube_api.has_key():
+        return {"connected": False, "error": "YouTube API kaliti yo'q (Telegram'da /ytkey)"}
+    try:
+        return JSONResponse(_jsonable({"connected": True, **fn(*a, **kw)}))
+    except youtube_api.YouTubeError as e:
+        return JSONResponse({"connected": True, "error": str(e), "quota": bool(e.quota)})
+
+
+@router.get("/api/youtube/overview")
+def api_youtube_overview(refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.overview, bool(refresh))
+
+
+@router.get("/api/youtube/videos")
+def api_youtube_videos(period: str = "30", n: int = 5, refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.videos_view, period, n, bool(refresh))
+
+
+@router.get("/api/youtube/topics")
+def api_youtube_topics(period: str = "90", refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.topics_view, period, bool(refresh))
+
+
+@router.get("/api/youtube/competitors")
+def api_youtube_competitors(refresh: int = 0, x_init_data: str = Header(default="")):
+    _yt_owner(x_init_data)
+    return _yt_call(youtube_stats.competitors_view, bool(refresh))
+
+
+@router.post("/api/youtube/competitors")
+def api_youtube_competitors_edit(body: dict, x_init_data: str = Header(default="")):
+    """{"add": "@handle | UC... | havola"} yoki {"remove": "UC..."}."""
+    _yt_owner(x_init_data)
+    if not youtube_api.has_key():
+        return {"connected": False, "error": "YouTube API kaliti yo'q"}
+    try:
+        if body.get("add"):
+            res = {"added": youtube_stats.add_competitor(str(body["add"])[:200])}
+        elif body.get("remove"):
+            res = {"removed": youtube_stats.remove_competitor(str(body["remove"])[:200])}
+        else:
+            raise HTTPException(status_code=400, detail="add yoki remove kerak")
+    except youtube_api.YouTubeError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    audit.record("agency" if is_agent_call(x_init_data) else "owner", action="youtube_competitors",
+                 change=list(res)[0])
+    return {**res, "list": youtube_stats.competitor_refs()}
+
+
+@router.post("/api/youtube/channel")
+def api_youtube_channel(body: dict, x_init_data: str = Header(default="")):
+    """O'z kanalimiz: {"channel": "@handle | UC... | havola"}."""
+    _yt_owner(x_init_data)
+    if not youtube_api.has_key():
+        return {"connected": False, "error": "YouTube API kaliti yo'q"}
+    try:
+        ch = youtube_stats.set_own_channel(str(body.get("channel", ""))[:200])
+    except youtube_api.YouTubeError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    return {"channel": {"id": ch["id"], "title": ch["title"]}}
+
+
+def is_agent_call(x_init_data):
+    return str(x_init_data or "").startswith("agent:")
 
 
 @router.get("/api/feed")
@@ -847,6 +1057,7 @@ def api_comments_action(cid: str, body: dict, x_init_data: str = Header(default=
     action = body.get("action")
     try:
         if action == "send":
+            require_founder_ok(body)
             text = (body.get("text") or "").strip() or None
             msg = responder.approve(cid, text)
         elif action == "hide":
@@ -881,6 +1092,7 @@ def api_dm_action(cid: str, body: dict, x_init_data: str = Header(default="")):
         raise HTTPException(status_code=400, detail="Tizim o'chiq")
     try:
         if body.get("action") == "send":
+            require_founder_ok(body)
             msg = responder.approve_dm(cid, (body.get("text") or "").strip() or None)
         elif body.get("action") == "skip":
             msg = responder.reject_dm(cid)
@@ -1046,6 +1258,7 @@ def api_inbox_action(key: str, body: dict, x_init_data: str = Header(default="")
         raise HTTPException(status_code=400, detail="Tizim o'chiq")
     try:
         if body.get("action") == "send":
+            require_founder_ok(body)
             msg = chat.approve(key, (body.get("text") or "").strip() or None)
         elif body.get("action") == "skip":
             msg = chat.reject(key)

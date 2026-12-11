@@ -38,7 +38,13 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 TIMEOUT = 30
 DAILY_QUOTA = int(os.environ.get("YT_DAILY_QUOTA", "10000") or 10000)
-COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50}
+COST = {"search": 100, "videos.list": 1, "channels.list": 1, "videos.update": 50,
+        "playlistItems.list": 1, "commentThreads.list": 1, "comments.insert": 50,
+        "comments.list": 1, "comments.setModerationStatus": 50}
+# Bitta umumiy hisoblagich: statistika (youtube_stats) ham, komment avto-javobi ham _request()/_spend() orqali
+# shu kunlik hisobga yoziladi.
+# Bir marta yuboriladigan (idempotent bo'lmagan) so'rovlar: timeout/5xx'da qayta urinilmaydi (T-0021)
+NO_RETRY_OPS = {"comments.insert"}
 
 _lock = threading.Lock()
 
@@ -46,10 +52,12 @@ _lock = threading.Lock()
 class YouTubeError(RuntimeError):
     """fatal=True: kalit/token yaroqsiz, odam aralashuvisiz tuzalmaydi."""
 
-    def __init__(self, message, fatal=False, quota=False):
+    def __init__(self, message, fatal=False, quota=False, unclear=False):
         super().__init__(message)
         self.fatal = fatal
         self.quota = quota
+        # unclear=True: yozuvchi so'rov (POST) natijasi noaniq (timeout/5xx): YouTube uni qabul qilgan bo'lishi mumkin
+        self.unclear = unclear
 
 
 # ---------- saqlash ----------
@@ -110,6 +118,12 @@ def _spend(op):
 def quota_used():
     q = _load().get("quota") or {}
     return int(q.get("used", 0)) if q.get("day") == _pacific_day() else 0
+
+
+def can_spend(op, reserve=0):
+    """Kunlik kvotada `op` uchun joy bormi (reserve: boshqa ishlar uchun qoldiriladigan birliklar).
+    Komment avto-javobi shu bilan chegaraga yetganda to'xtaydi (T-0021)."""
+    return quota_used() + COST.get(op, 1) <= DAILY_QUOTA - max(0, int(reserve))
 
 
 # ---------- API kalit ----------
@@ -294,10 +308,16 @@ def _request(method, path, op, params=None, body=None, oauth=False):
         params["key"] = key
 
     last = None
+    once = op in NO_RETRY_OPS
     for attempt in range(3):
         try:
             r = requests.request(method, f"{BASE}/{path}", params=params, json=body, headers=headers, timeout=TIMEOUT)
         except requests.RequestException as e:
+            if once:
+                # so'rov YouTube'ga yetgan bo'lishi mumkin: kvotaga baribir yoziladi, qayta yuborilmaydi
+                _spend(op)
+                raise YouTubeError(f"YouTube bilan bog'lanib bo'lmadi ({type(e).__name__}), natija noaniq",
+                                   unclear=True)
             last = YouTubeError(f"YouTube bilan bog'lanib bo'lmadi ({type(e).__name__})")
             time.sleep(2 * (attempt + 1))
             continue
@@ -310,6 +330,8 @@ def _request(method, path, op, params=None, body=None, oauth=False):
             return data
         text = _error_text(data, r.status_code)
         if r.status_code >= 500:
+            if once:
+                raise YouTubeError(text + " (natija noaniq)", unclear=True)
             last = YouTubeError(text)
             time.sleep(2 * (attempt + 1))
             continue
@@ -447,6 +469,61 @@ def update_video_metadata(video_id, title=None, description=None, tags=None):
         if sn.get(keep):
             snippet[keep] = sn[keep]
     _request("PUT", "videos", "videos.update", {"part": "snippet"}, body={"id": video_id, "snippet": snippet}, oauth=True)
+    return True
+
+
+# ---------- kommentlar (T-0021) ----------
+
+def channel_id():
+    """Ulangan kanal id'si (saqlangan; bo'lmasa channels.list bilan bir marta olinadi)."""
+    cid = _load().get("channel_id")
+    if cid:
+        return cid
+    ch = my_channel()
+    _update(channel_id=ch.get("id"), channel_title=(ch.get("snippet") or {}).get("title", ""))
+    return ch.get("id")
+
+
+def list_comment_threads(channel, max_results=50):
+    """Kanalning barcha videolaridagi eng yangi komment ipları (1 birlik). Har biri: id, videoId,
+    muallif, matn, vaqt, javoblar soni va (bor bo'lsa) o'zimiz javob yozganmiz."""
+    data = _request("GET", "commentThreads", "commentThreads.list", {
+        "part": "snippet,replies", "allThreadsRelatedToChannelId": channel, "order": "time",
+        "maxResults": max(1, min(100, int(max_results))), "textFormat": "plainText"}, oauth=True)
+    out = []
+    for it in data.get("items") or []:
+        top = ((it.get("snippet") or {}).get("topLevelComment") or {})
+        sn = top.get("snippet") or {}
+        replies = ((it.get("replies") or {}).get("comments")) or []
+        mine = any(((r.get("snippet") or {}).get("authorChannelId") or {}).get("value") == channel
+                   for r in replies)
+        out.append({
+            "id": top.get("id") or it.get("id"),
+            "video_id": sn.get("videoId") or (it.get("snippet") or {}).get("videoId") or "",
+            "username": sn.get("authorDisplayName") or "",
+            "author_channel": (sn.get("authorChannelId") or {}).get("value") or "",
+            "text": sn.get("textDisplay") or sn.get("textOriginal") or "",
+            "timestamp": sn.get("publishedAt") or "",
+            "reply_count": int((it.get("snippet") or {}).get("totalReplyCount") or 0),
+            "replied_by_us": mine,
+        })
+    return out
+
+
+def has_our_reply(parent_id, channel):
+    """parentId komentida bizning kanalimizdan javob bormi (comments.list, 1 birlik). Noaniq natijadan keyin
+    qayta yuborishdan oldin tekshiriladi."""
+    data = _request("GET", "comments", "comments.list",
+                    {"part": "snippet", "parentId": parent_id, "maxResults": 100, "textFormat": "plainText"},
+                    oauth=True)
+    return any(((it.get("snippet") or {}).get("authorChannelId") or {}).get("value") == channel
+               for it in data.get("items") or [])
+
+
+def reply_to_comment(parent_id, text):
+    """Komentga kanal nomidan javob (50 birlik). QAYTA URINMAYDI: timeout/5xx'da YouTubeError(unclear=True)."""
+    _request("POST", "comments", "comments.insert", {"part": "snippet"},
+             body={"snippet": {"parentId": parent_id, "textOriginal": text}}, oauth=True)
     return True
 
 

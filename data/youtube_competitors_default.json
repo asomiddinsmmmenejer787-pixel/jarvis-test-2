@@ -1,0 +1,62 @@
+{
+ "source": "Tadqiqotchi T-0022, 2026-12-10 (YouTube sahifalari va RSS)",
+ "exclude": [
+  "UCXqb2tekugDRxNrsjpDB6cQ"
+ ],
+ "competitors": [
+  {
+   "id": "UCJBdthNJiY_-V4XwGsEgEWA",
+   "name": "Mittivoy",
+   "handle": "@MittivoyUzb",
+   "priority": "high"
+  },
+  {
+   "id": "UC-p3ND4ljVW8gLq0hMpK_IA",
+   "name": "Cocomellonuz_kids",
+   "handle": "@Cocomellonuz_kids",
+   "priority": "medium"
+  },
+  {
+   "id": "UCM7bbwez7PH8hui-yOirzzA",
+   "name": "Bolajon City Mall",
+   "handle": "@bolajon_citymall",
+   "priority": "high"
+  },
+  {
+   "id": "UCNPNeQnUuCSAm1UuHr60xaA",
+   "name": "Toys Mall",
+   "handle": "@toysmalluz",
+   "priority": "medium"
+  },
+  {
+   "id": "UCSw0TO2V60sK3CMr7pRIR6g",
+   "name": "Olifta Kids",
+   "handle": "@OliftaKids",
+   "priority": "low"
+  },
+  {
+   "id": "UC-iHzBzmakKVF9WB-KjGiWg",
+   "name": "Rolikli Krossovka (online do'kon)",
+   "handle": "@RolikliKrossovka",
+   "priority": "low"
+  },
+  {
+   "id": "UCxxy2AmP31tJkKUmM-RrExQ",
+   "name": "Bolajon shoes",
+   "handle": "@BolajonShoess",
+   "priority": "low"
+  },
+  {
+   "id": "UCjh147wEhIbpQJtWxXKlauA",
+   "name": "Abakus Shop",
+   "handle": "@AbakusShop",
+   "priority": "low"
+  },
+  {
+   "id": "UC8R_gRc2l7Jw32fBCGNkSsQ",
+   "name": "BiBi Ka kids",
+   "handle": "@BiBiKakids",
+   "priority": "low"
+  }
+ ]
+}
