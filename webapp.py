@@ -96,6 +96,22 @@ def _resp():
     return (_acc_objs.get(acc) or {}).get("responder")
 
 
+_fb = {"comments": None, "chat": None}
+
+
+def set_facebook(comments, chat=None):
+    """Facebook sahifa komentlari va Messenger tizimlarini ulaydi (facebook_page.py)."""
+    _fb.update(comments=comments, chat=chat)
+
+
+def _fb_gate(body):
+    """Ruxsat kutayotgan komment/xabarni yuborish: agentlik (Nexora) uchun Founder 'ha'si (founder_ok) shart.
+    require_founder_ok agentlik boshqaruvi branch'ida (agency/pm-full-control) bor; bo'lmasa egasi kirishi yetarli."""
+    gate = globals().get("require_founder_ok")
+    if gate:
+        gate(body)
+
+
 def _chat():
     acc = accounts.current()
     if acc == accounts.MAIN:
@@ -1100,6 +1116,116 @@ def api_dm_action(cid: str, body: dict, x_init_data: str = Header(default="")):
             raise HTTPException(status_code=400, detail="Noma'lum amal")
     except InstagramError as e:
         raise HTTPException(status_code=502, detail=_ig_error(e))
+    return {"message": msg}
+
+
+# ---------- Facebook sahifa ----------
+
+def _fb_systems():
+    c, m = _fb.get("comments"), _fb.get("chat")
+    if c is None and m is None:
+        raise HTTPException(status_code=400, detail="Facebook tizimi o'chiq (Gemini yoki sozlama kerak)")
+    return c, m
+
+
+@router.get("/api/facebook")
+def api_facebook(x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    c, m = _fb.get("comments"), _fb.get("chat")
+    if c is None and m is None:
+        return {"enabled": False}
+    import facebook_api as fbapi
+    return {"enabled": True, "configured": fbapi.is_configured(),
+            "comments": {"status": c.status(), "pending": c.get_pending()} if c else None,
+            "chat": {"status": m.status(), "pending": m.get_pending()} if m else None}
+
+
+@router.post("/api/facebook/mode")
+async def api_facebook_mode(request: Request, x_init_data: str = Header(default="")):
+    """Facebook komentlariga javob rejimi: on | off | test."""
+    require_owner(x_init_data)
+    c, _m = _fb_systems()
+    mode = str((await request.json()).get("mode", ""))
+    if c is None or mode not in ("on", "off", "test"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri rejim")
+    c.set_mode(mode)
+    brain.log_entry(f"Facebook komment rejimi {mode} ga o'zgartirildi (mini ilova)")
+    return {"status": c.status()}
+
+
+@router.post("/api/facebook/chat/mode")
+async def api_facebook_chat_mode(request: Request, x_init_data: str = Header(default="")):
+    """Messenger rejimi: on (=auto) | auto | approve | test | off."""
+    require_owner(x_init_data)
+    _c, m = _fb_systems()
+    mode = str((await request.json()).get("mode", ""))
+    if m is None or mode not in ("on", "auto", "approve", "test", "off"):
+        raise HTTPException(status_code=400, detail="Noto'g'ri rejim")
+    m.set_mode(mode)
+    brain.log_entry(f"Facebook Messenger rejimi {mode} ga o'zgartirildi (mini ilova)")
+    return {"status": m.status()}
+
+
+@router.post("/api/facebook/limit")
+async def api_facebook_limit(request: Request, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    c, _m = _fb_systems()
+    try:
+        n = int((await request.json()).get("limit"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Limit raqam bo'lsin")
+    return {"status": {**c.status(), "limit_day": c.set_day_limit(n)}}
+
+
+@router.post("/api/facebook/comments/{cid}")
+def api_facebook_comment_action(cid: str, body: dict, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    c, _m = _fb_systems()
+    if c is None:
+        raise HTTPException(status_code=400, detail="Facebook komment tizimi o'chiq")
+    action = body.get("action")
+    try:
+        if action == "send":
+            _fb_gate(body)
+            msg = c.approve(cid, (body.get("text") or "").strip() or None)
+        elif action == "hide":
+            msg = c.hide(cid)
+        elif action == "skip":
+            msg = c.reject(cid)
+        else:
+            raise HTTPException(status_code=400, detail="Noma'lum amal")
+    except Exception as e:  # noqa: BLE001
+        if isinstance(e, HTTPException):
+            raise
+        from facebook_api import FacebookError
+        if isinstance(e, FacebookError):
+            raise HTTPException(status_code=502, detail=str(e))
+        raise
+    return {"message": msg}
+
+
+@router.post("/api/facebook/chat/{key}")
+def api_facebook_chat_action(key: str, body: dict, x_init_data: str = Header(default="")):
+    require_owner(x_init_data)
+    _c, m = _fb_systems()
+    if m is None:
+        raise HTTPException(status_code=400, detail="Messenger tizimi o'chiq")
+    action = body.get("action")
+    try:
+        if action == "send":
+            _fb_gate(body)
+            msg = m.approve(key, (body.get("text") or "").strip() or None)
+        elif action == "skip":
+            msg = m.reject(key)
+        else:
+            raise HTTPException(status_code=400, detail="Noma'lum amal")
+    except Exception as e:  # noqa: BLE001
+        if isinstance(e, HTTPException):
+            raise
+        from facebook_api import FacebookError
+        if isinstance(e, FacebookError):
+            raise HTTPException(status_code=502, detail=str(e))
+        raise
     return {"message": msg}
 
 
