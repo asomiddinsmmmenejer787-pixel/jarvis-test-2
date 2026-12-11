@@ -389,6 +389,7 @@ h2.sec[data-k]::before{content:attr(data-k);display:block;font-family:var(--code
     <div id="pending"></div>
     <div id="dmPending"></div>
     <div id="chatPending"></div>
+    <div id="ytcPending"></div>
 
     <details class="more">
       <summary><div>Komentga javob sozlamalari<small id="modeShort">—</small></div></summary>
@@ -424,6 +425,18 @@ h2.sec[data-k]::before{content:attr(data-k);display:block;font-family:var(--code
         <div class="seg" id="fbChatSeg"><button data-m="auto">YONIQ</button><button data-m="approve">TASDIQ</button><button data-m="test">TEST</button><button data-m="off">O'CHIQ</button></div>
         <div class="muted" id="fbChatText" style="margin-top:8px;white-space:pre-line"></div>
         <div id="fbPending"></div>
+      </div>
+    </details>
+    <details class="more" id="ytcBox">
+      <summary><div>YouTube komentlar<small id="ytcShort">—</small></div></summary>
+      <div class="card">
+        <label class="f" style="margin-top:0">Kanal komentlariga javob</label>
+        <div class="seg" id="ytcSeg"><button data-m="on">YONIQ</button><button data-m="test">TEST</button><button data-m="off">O'CHIQ</button></div>
+        <div class="muted" id="ytcText" style="margin-top:10px;white-space:pre-line"></div>
+        <div class="row" style="margin-top:14px"><div style="flex:1"><div class="muted">Bugungi javoblar</div><div class="gauge"><i id="ytcGauge" style="width:0"></i></div></div><b id="ytcGaugeNum">0/0</b></div>
+        <label class="f">Kunlik limit (10–1000)</label>
+        <div class="row"><input id="ytcLimitIn" type="number" inputmode="numeric" min="10" max="1000"><button class="btn sm" onclick="ytcSaveLimit()">Saqlash</button></div>
+        <div class="muted" id="ytcQuota" style="margin-top:10px;white-space:pre-line"></div>
       </div>
     </details>
     <details class="more" id="tasksBox">
@@ -462,9 +475,10 @@ h2.sec[data-k]::before{content:attr(data-k);display:block;font-family:var(--code
 
   <!-- YOUTUBE -->
   <section class="view" id="v-yt">
-    <h2 class="sec" data-k="04 · YOUTUBE · FAQAT O'QISH">YouTube</h2>
+    <h2 class="sec" data-k="04 · YOUTUBE">YouTube</h2>
     <div class="seg" style="margin:10px 0 0"><button onclick="go('ads')">📣 Meta</button><button class="on">▶️ YouTube</button></div>
     <div class="sub" id="ytAcc">Kanal statistikasi</div>
+    <div class="need" id="ytcEntry" onclick="openYtc()" style="margin-top:10px"><div class="n" id="ytcEntryN">0</div><div class="t">Komentlarga javob<small id="ytcEntrySub">Boshqarish: rejim, limit, ruxsat kutayotganlar</small></div><div class="arr">›</div></div>
     <div class="seg" id="ytSeg" style="margin:10px 0"><button data-p="7">7 kun</button><button data-p="30" class="on">30 kun</button><button data-p="90">90 kun</button><button data-p="all">Hammasi</button></div>
     <div id="ytBox"><div class="muted">Yuklanmoqda...</div></div>
     <div class="card" id="ytBestCard" style="display:none"><div class="ch"><h3>Eng yaxshi videolar</h3><span class="s">umumiy ko'rish</span></div><div id="ytBest"></div></div>
@@ -902,13 +916,14 @@ async function loadHome(full=true){
   writeBrief();
 }
 async function loadHomeComments(){
-  try{ const r=await api('/api/comments'); H.comments=r; renderNeeds(r); Brain.hit('koment'); if(r.chat) setTimeout(()=>Brain.hit('direkt'),500) }catch(e){ H.comments=null }
+  try{ const r=await api('/api/comments'); H.comments=r; try{ const y=await api('/api/youtube/comments'); YTC_N=y.enabled?(y.pending||[]).length:0 }catch(e){ YTC_N=0 } renderNeeds(r); Brain.hit('koment'); if(r.chat) setTimeout(()=>Brain.hit('direkt'),500) }catch(e){ H.comments=null }
 }
+let YTC_N=0, IG_N=0;
 function pendingCounts(r){ return {c:(r.pending||[]).length, d:(r.dm_pending||[]).length, ch:((r.chat||{}).pending||[]).length} }
 function renderNeeds(r){
   if (!r || !r.enabled){ $('#needs').innerHTML=''; return }
-  const p=pendingCounts(r), n=p.c+p.d+p.ch, st=r.status||{};
-  const parts=[p.c?p.c+' ta komment':'',p.d?p.d+' ta direkt xabar':'',p.ch?p.ch+' ta yozishma':''].filter(Boolean).join(', ');
+  const p=pendingCounts(r), n=p.c+p.d+p.ch+YTC_N, st=r.status||{}; IG_N=p.c+p.d+p.ch;
+  const parts=[p.c?p.c+' ta komment':'',p.d?p.d+' ta direkt xabar':'',p.ch?p.ch+' ta yozishma':'',YTC_N?YTC_N+' ta YouTube komment':''].filter(Boolean).join(', ');
   $('#needs').innerHTML = n ? `<div class="kick">Siz tasdiqlaysiz · Jarvis bajaradi</div><div class="need" onclick="go('inbox')"><div class="n">${n}</div><div class="t">Sizni kutyapti<small>${esc(parts)} · ko'rib, bir bosishda yuboring</small></div><div class="arr">›</div></div>`
     : `<div class="calm">✓ Hech narsa sizni kutmayapti. Jarvis o'zi boshqaryapti.</div>`;
   const b=$('#navBadge'); b.textContent=n>99?'99+':n; b.classList.toggle('show',n>0);
@@ -1022,6 +1037,7 @@ let ytPeriod='30';
 document.querySelectorAll('#ytSeg button').forEach(b=>b.onclick=()=>{ document.querySelectorAll('#ytSeg button').forEach(x=>x.classList.toggle('on',x===b)); ytPeriod=b.dataset.p; haptic(); loadYoutube() });
 const ytVid=v=>`<div class="camp"><div><div class="n">${esc(v.title)}</div><div class="m">${fmt(v.likes)} layk · ${fmt(v.comments)} koment · ${esc((v.published||'').slice(0,10))}</div></div><div class="s">${short(v.views)}</div></div>`;
 async function loadYoutube(){
+  loadYtc();
   const show=(id,on)=>$(id).style.display=on?'':'none';
   let o; try{ o=await api('/api/youtube/overview') }catch(e){ $('#ytBox').innerHTML=`<div class="err">${esc(e.message)}</div>`; return }
   if (o.connected===false){ $('#ytBox').innerHTML=`<div class="card"><div class="empty"><div class="e">▶️</div>${esc(o.error)}</div></div>`; ['#ytBestCard','#ytWorstCard','#ytTopicCard','#ytCompCard'].forEach(i=>show(i,false)); return }
@@ -1045,7 +1061,7 @@ async function loadYoutube(){
 
 // ---------- KOMENTLAR: qo'shimcha ----------
 function afterComments(r){
-  const p=pendingCounts(r), n=p.c+p.d+p.ch, st=r.status||{};
+  const p=pendingCounts(r), n=p.c+p.d+p.ch+YTC_N, st=r.status||{}; IG_N=p.c+p.d+p.ch;
   const b=$('#navBadge'); b.textContent=n>99?'99+':n; b.classList.toggle('show',n>0);
   $('#inboxEmpty').innerHTML = n ? '' : '<div class="card"><div class="empty"><div class="e">🎉</div>Sizni kutayotgan narsa yo\'q.<br>Jarvis komentlarga o\'zi javob beryapti.</div></div>';
   $('#inboxSub').textContent = `Bugun ${st.sent_today||0} ta javob · limit ${st.limit_day||'—'} · ${MODE_UZ[st.mode]||''}`;
@@ -1271,12 +1287,12 @@ function go(v){ curView=v; if(!state.busy) $('#proc').classList.remove('show');
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===(v==='yt'?'ads':v)));
   document.querySelectorAll('.view').forEach(x=>x.classList.toggle('on',x.id==='v-'+v));
   document.body.classList.toggle('home', v==='home');
-  if (v==='home') loadHome(false); if (v==='inbox'){ loadComments(); loadFacebook() } if (v==='ads') loadAds(); if (v==='yt') loadYoutube(); if (v==='shop') shopTab(shopCur); if (v==='creators' && window.loadCreators) loadCreators(); if (v==='nexora') NX.start();
+  if (v==='home') loadHome(false); if (v==='inbox'){ loadYtc().then(()=>loadComments()); loadFacebook() } if (v==='ads') loadAds(); if (v==='yt') loadYoutube(); if (v==='shop') shopTab(shopCur); if (v==='creators' && window.loadCreators) loadCreators(); if (v==='nexora') NX.start();
   window.scrollTo({top:0,behavior:'smooth'}) }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{ haptic(); go(b.dataset.v) });
 $('#tasksBox').addEventListener('toggle',e=>{ if(e.target.open) loadTasks() });
 async function refreshNow(){ const b=$('#refreshBtn'); b.classList.add('spin'); haptic();
-  try{ if(curView==='home') await loadHome(true); else if(curView==='inbox') await loadComments(); else if(curView==='ads') await loadAds(); else if(curView==='yt') await loadYoutube(); else if(curView==='shop') shopTab(shopCur); else if(curView==='creators' && window.loadCreators) await loadCreators(); else await loadStatus() }
+  try{ if(curView==='home') await loadHome(true); else if(curView==='inbox'){ await loadYtc(); await loadComments() } else if(curView==='ads') await loadAds(); else if(curView==='yt') await loadYoutube(); else if(curView==='shop') shopTab(shopCur); else if(curView==='creators' && window.loadCreators) await loadCreators(); else await loadStatus() }
   finally{ setTimeout(()=>b.classList.remove('spin'),400) } }
 
 // ---------- jarayon ko'rsatkichi ----------
@@ -1526,6 +1542,55 @@ async function fbAct(kind, id, action){
   catch(e){ haptic('err'); alert(e.message) }
 }
 $('#fbBox').addEventListener('toggle',e=>{ if(e.target.open) loadFacebook() });
+
+// ---------- YOUTUBE KOMENTLAR (Instagram bilan bir xil boshqaruv) ----------
+const YTC_CAT={price:'narx',question:'savol',positive:'maqtov',negative:'salbiy',complaint:'shikoyat',competitor:'raqobatchi',spam:'spam',tag:'belgilash'};
+const YTC_TEXT={on:'Oddiy YouTube komentlariga Jarvis o\'zi javob yozadi (narx yozmaydi). Raqobatchi, so\'kingan va ishonchi past komentlar shu yerga keladi.',test:'Hech narsa yuborilmaydi, faqat qanday javob berishini ko\'rsatadi.',off:'YouTube komentlari tekshirilmaydi.'};
+document.querySelectorAll('#ytcSeg button').forEach(b=>b.onclick=async()=>{
+  const m=b.dataset.m; if (m==='on' && !confirm('Jarvis YouTube komentlariga o\'zi javob yoza boshlaydi. Yoqilsinmi?')) return;
+  try{ await api('/api/youtube/comments/mode',{method:'POST',body:{mode:m}}); haptic('ok'); loadYtc() }catch(e){ alert(e.message) } });
+async function ytcSaveLimit(){
+  const n=+$('#ytcLimitIn').value; if(!(n>=10&&n<=1000)){ alert('10 dan 1000 gacha raqam kiriting'); return }
+  try{ await api('/api/youtube/comments/limit',{method:'POST',body:{limit:n}}); haptic('ok'); $('#ytcLimitIn').blur(); loadYtc() }catch(e){ alert(e.message) }
+}
+function openYtc(){ go('inbox'); const d=$('#ytcBox'); d.open=true; setTimeout(()=>d.scrollIntoView({behavior:'smooth',block:'start'}),400) }
+function ytcBadge(){ const b=$('#navBadge'); const n=IG_N+YTC_N; b.textContent=n>99?'99+':n; b.classList.toggle('show',n>0) }
+async function loadYtc(){
+  try{
+    const r=await api('/api/youtube/comments');
+    if(!r.enabled){ YTC_N=0; $('#ytcShort').textContent='o\'chiq'; $('#ytcPending').innerHTML=''; $('#ytcEntrySub').textContent='Javob tizimi o\'chiq'; $('#ytcEntryN').textContent='–'; return }
+    const st=r.status||{}, pend=r.pending||[]; YTC_N=pend.length;
+    $('#ytcShort').textContent=`${MODE_UZ[st.mode]||st.mode} · bugun ${st.sent_today||0}/${st.limit_day||0}`+(YTC_N?` · ${YTC_N} ta kutmoqda`:'');
+    document.querySelectorAll('#ytcSeg button').forEach(b=>b.classList.toggle('on',b.dataset.m===st.mode));
+    const lr=st.last_run;
+    $('#ytcText').textContent=(YTC_TEXT[st.mode]||'')+(lr?(lr.error?`\nOxirgi tekshiruv ${lr.time}: ${lr.error}.`:`\nOxirgi tekshiruv ${lr.time}: ${lr.threads} komment, yangi ${lr.new}, yuborildi ${lr.sent}, ruxsatga ${lr.approval}.`):'');
+    const cu={tag:'belgilash',positive:'maqtov',question:'savol',price:'narx',complaint:'shikoyat'}; const used=Object.entries(st.today_cats||{}).map(([k,v])=>(cu[k]||k)+' '+v).join(', ');
+    $('#ytcText').textContent+=`\nBugun: ${used||'hali javob yo\'q'}.`;
+    $('#ytcGauge').style.width=Math.min(100,(st.sent_today||0)/(st.limit_day||1)*100)+'%'; $('#ytcGaugeNum').textContent=(st.sent_today||0)+'/'+(st.limit_day||0);
+    if(document.activeElement!==$('#ytcLimitIn')) $('#ytcLimitIn').value=st.limit_day;
+    $('#ytcQuota').textContent=`YouTube kvotasi: ${fmt(st.quota_used)} / ${fmt(st.quota_limit)}`+(st.quota_stopped?' · bugun to\'xtatilgan (kvota tugadi)':` · kvotaga ko'ra yana ~${fmt(st.replies_left_by_quota)} ta javob`);
+    $('#ytcEntryN').textContent=YTC_N; $('#ytcEntrySub').textContent=`${MODE_UZ[st.mode]||st.mode} · bugun ${st.sent_today||0}/${st.limit_day||0}`+(YTC_N?` · ${YTC_N} ta sizni kutyapti`:' · kutayotgani yo\'q');
+    $('#ytcPending').innerHTML=pend.map(p=>`<div class="cm" id="ytc-${esc(p.cid)}"><span class="tag" style="border-color:var(--red);color:var(--red)">YouTube komment</span> <span class="muted">${esc(YTC_CAT[p.category]||p.category||'')}${p.reason?' · '+esc(p.reason):''}</span>
+      <div class="who">${esc(p.username||'?')}</div><div class="txt">${esc(p.text)}</div>
+      ${p.reply?`<div class="draft">${esc(p.reply)}</div>`:'<div class="muted" style="margin:8px 0">Tayyor javob yo\'q</div>'}
+      <textarea id="ytct-${esc(p.cid)}" placeholder="O'z javobingiz (ixtiyoriy, narxsiz)"></textarea>
+      <div class="row" style="margin-top:8px"><button class="btn sm green" data-cid="${esc(p.cid)}" onclick="ytcAct(this.dataset.cid,'send')">Yuborish</button><button class="btn sm red" data-cid="${esc(p.cid)}" onclick="ytcAct(this.dataset.cid,'skip')">O'tkazish</button></div>
+      ${p.permalink?`<div style="margin-top:6px"><a href="#" data-l="${esc(p.permalink)}" onclick="openLink(this.dataset.l);return false" class="mono" style="font-size:11px">videoni ochish →</a></div>`:''}</div>`).join('');
+    ytcBadge();
+  }catch(e){ $('#ytcShort').textContent='xato' }
+}
+async function ytcAct(cid, action){
+  const text=($('#ytct-'+cid)||{}).value||'';
+  if (action==='send'){
+    if (!text.trim() && !document.querySelector('[id="ytc-'+cid+'"] .draft')){ alert('Javob matnini yozing'); return }
+    if (!confirm('Bu javob YouTube\'da ochiq yoziladi. Yuborilsinmi? (Faqat sizning tasdig\'ingiz bilan)')) return;
+  }
+  try{ const body=action==='send'?{action,text,founder_ok:true}:{action,text};
+    const r=await api('/api/youtube/comments/'+encodeURIComponent(cid),{method:'POST',body}); haptic('ok');
+    const el=document.getElementById('ytc-'+cid); if(el) el.innerHTML=`<div class="muted">${esc(r.message)}</div>`; setTimeout(loadYtc,1500) }
+  catch(e){ haptic('err'); alert(e.message) }
+}
+$('#ytcBox').addEventListener('toggle',e=>{ if(e.target.open) loadYtc() });
 
 // ---------- DIREKT ----------
 const DM_TEXT={approve:'Jarvis post ma\'lumotidan direkt xabar tayyorlaydi, siz tasdiqlagach yuboriladi.',auto:'Direkt xabar darhol yuboriladi. Narx aniq bo\'lmasa, mijozdan aniqlashtiriladi.',off:'Direktga yozilmaydi.'};
