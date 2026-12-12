@@ -267,8 +267,9 @@ def _key(mid):
 _posts_cache = accounts.Scoped(lambda: {"at": 0, "posts": []})
 
 
-def knowledge():
-    """Do'kon va postlar bo'yicha faktlar. Qaytaradi: (matn, raqamlarni tekshirish uchun manba)."""
+def knowledge(focus=None):
+    """Do'kon va postlar bo'yicha faktlar. Qaytaradi: (matn, raqamlarni tekshirish uchun manba).
+    focus: mijoz so'rayotgan post. U 'umumiy obzor' bo'lmasa, ombordagi umumiy narxlar kirmaydi (T-0032)."""
     data = catalog.load()
     lines, sources = [], []
     for k in catalog.SHOP_FIELDS:
@@ -285,7 +286,8 @@ def knowledge():
     if mem_text:
         lines.append(mem_text)
         sources.append(mem_src)
-    stock_text, stock_src = catalog.stock_block()
+    stock_text, stock_src = catalog.stock_block(
+        prices=focus is None or catalog.is_general((focus or {}).get("id")))
     if stock_text:
         lines.append(stock_text)
         sources.append(stock_src)
@@ -293,7 +295,7 @@ def knowledge():
     for p in _posts_cache["posts"]:
         info = catalog.get_post_info(p.get("id"))
         caption = (p.get("caption") or "").strip() if info["use_caption"] else ""
-        if not (caption or info["title"] or info["price"] or info["info"]):
+        if not (caption or info["title"] or info["price"] or info["info"] or info["task"]):
             continue
         row = [f"- {catalog._post_time(p)}"]
         if info["title"]:
@@ -302,12 +304,14 @@ def knowledge():
             row.append(f"narx (egasi kiritgan): {info['price']}")
         if info["info"]:
             row.append(f"ma'lumot: {info['info']}")
+        if info["task"]:
+            row.append(f"egasining vazifasi (shu post): {info['task']}")
         if caption:
             row.append(f"opisaniya: {caption[:350]}")
         if p.get("permalink"):
             row.append(f"havola: {p['permalink']}")
         lines.append(" | ".join(row))
-        sources += [info["title"], info["price"], info["info"], caption[:350]]
+        sources += [info["title"], info["price"], info["info"], info["task"], caption[:350]]
     return "\n".join(lines), "\n".join(s for s in sources if s)
 
 
@@ -505,11 +509,13 @@ class DirectChat:
         return c["count"] < MAX_AUTO_PER_USER_DAY
 
     def _compose(self, history, focus=None, greeted=False, price_only=False):
-        facts, source = knowledge()
+        facts, source = knowledge(focus)
         msg = f"FAKTLAR:\n{facts}"
         if focus is not None:
             f = catalog.post_facts(focus)
             msg += "\n\nMIJOZ SO'RAYOTGAN POST (eng muhim):\n" + "\n".join(f["lines"])
+            if f["task"]:
+                msg += f"\nEgasining vazifasi (shu post): {f['task']}"
             source += "\n" + f["source_text"]
         lessons = brain.lessons_block()
         if lessons:
