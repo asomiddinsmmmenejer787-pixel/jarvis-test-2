@@ -174,11 +174,17 @@ def run():
     text, src = catalog.stock_block()
     check("Kugoo G2 (turi: Elektr samokat)" in text and "razmer yo'q (razmer aytma)" in text
           and "razmer: 28-37 — BOR" in text, "Ombor Jarvisga tushunarli ko'rinishda berildi")
+    # T-0032: oddiy postda ombor narxi kirmaydi; faqat 'umumiy obzor' postida
+    facts = catalog.post_facts({"id": "pz", "caption": "🔥"})
+    check(any(line.startswith("OMBOR") for line in facts["lines"])
+          and not catalog.numbers_ok("Narxi 300 000 so'm", facts["source_text"]),
+          "Oddiy postda ombor narxi manbaga kirmaydi")
+    catalog.set_post_info("pz", {"general": True})
     facts = catalog.post_facts({"id": "pz", "caption": "🔥"})
     check(any(line.startswith("OMBOR") for line in facts["lines"])
           and catalog.numbers_ok("Narxi 300 000 so'm", facts["source_text"])
           and not catalog.numbers_ok("Narxi 350 000 so'm", facts["source_text"]),
-          "Komentga javobda ombor faktlari ishlatildi, to'qilgan narx ushlanadi")
+          "Umumiy obzor postida ombor faktlari ishlatildi, to'qilgan narx ushlanadi")
     import dm_chat
     dm_chat._posts_cache.update(at=time.time(), posts=[])
     ktext, ksrc = dm_chat.knowledge()

@@ -64,13 +64,14 @@ def test_review():
     res = selfheal.review(ai, force=True)
     assert res["checked"] == 1, res                 # o'yinchoq profili javobi asosiy tekshiruvga kirmaydi
     assert "Yetkazib berish savoliga" not in ai.calls[0].split("OXIRGI JAVOBLAR")[0]
-    assert len(res["rules"]) == 1, res["rules"]     # o'xshash qoida ikki marta qo'shilmaydi
-    assert brain.get_lessons()[-1].startswith(selfheal.AUTO_PREFIX)
-    assert "🤖" in selfheal.review_text(res)
+    assert len(res["proposals"]) == 1, res["proposals"]   # o'xshash taklif ikki marta yozilmaydi
+    assert res["rules"] == []
+    assert not any(x.startswith(selfheal.AUTO_PREFIX) for x in brain.get_lessons())   # R-0044 B: avto-qoida yo'q
+    assert "💡" in selfheal.review_text(res)
     assert selfheal.review(ai) is None             # soat o'tmaguncha qayta tekshirilmaydi
     with accounts.use(accounts.TOY):
         assert not any(x.startswith(selfheal.AUTO_PREFIX) for x in brain.get_lessons())
-    print("  ✅ soatlik tekshiruv: xato topadi, qoida darhol qo'shiladi, akkauntlar aralashmaydi")
+    print("  ✅ soatlik tekshiruv: xato topadi, qoida TAKLIF bo'lib yoziladi (qo'shilmaydi), akkauntlar aralashmaydi")
 
 
 def test_rule_cap_and_delete():
@@ -87,6 +88,7 @@ def test_rule_cap_and_delete():
 
 
 def test_daily():
+    before_auto = len(selfheal.auto_rules())
     now = time.time()
     audit.record("owner_edit", where="comment", customer="Narxi?", draft="Direktga yozdik 😊",
                  owner="Narxi 389 000 so'm, Chilonzor 9 da bor")
@@ -111,7 +113,8 @@ def test_daily():
              "mistakes": [{"problem": "Narx so'ralganda aniq narx aytilmadi",
                            "rule": "Direktda narx so'ralsa FAKTLARdagi aniq narxni birinchi gapda ayt"}]})
     text = selfheal.daily(ai, Chat(), force=True)
-    assert "Kunlik" in text and "tuzatdingiz" in text and "🤖" in text, text
+    assert "Kunlik" in text and "tuzatdingiz" in text and "💡" in text, text
+    assert not any(x.startswith(selfheal.AUTO_PREFIX) for x in brain.get_lessons()) or len(selfheal.auto_rules()) == before_auto
     assert "Egasi yubordi" in ai.calls[0]
     assert selfheal.daily(ai, Chat()) is None       # bugun allaqachon qilingan
     print("  ✅ kunlik o'rganish: egasining tuzatishi, qayta savol, jimlik, norozilikdan saboq")
@@ -135,7 +138,7 @@ def test_owner_edit_logged():
 
 def test_view():
     v = selfheal.view()
-    assert v["counts"]["reviews"] >= 1 and v["rules"] and v["found"] and v["report"]
+    assert v["counts"]["reviews"] >= 1 and v["proposals"] and v["found"] and v["report"]
     print("  ✅ HUD ma'lumoti tayyor")
 
 

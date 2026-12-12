@@ -100,7 +100,12 @@ def get_post_info(media_id):
     info = load()["posts"].get(str(media_id)) or {}
     return {"title": info.get("title", ""), "price": info.get("price", ""),
             "info": info.get("info", ""), "use_caption": info.get("use_caption", True),
-            "task": info.get("task", "")}
+            "task": info.get("task", ""), "general": bool(info.get("general", False))}
+
+
+def is_general(media_id):
+    """Post 'umumiy obzor' deb belgilanganmi: faqat shunday postda ombordagi umumiy narxlar ishlatiladi."""
+    return bool(get_post_info(media_id).get("general"))
 
 
 def set_post_info(media_id, fields):
@@ -110,7 +115,9 @@ def set_post_info(media_id, fields):
         item["use_caption"] = bool(fields.get("use_caption", True))
         old = data["posts"].get(str(media_id)) or {}
         item["task"] = _clean(fields["task"], 500) if "task" in fields else old.get("task", "")
-        if any(item[k] for k in POST_FIELDS) or item["task"] or not item["use_caption"]:
+        # 'general' kelmasa (eski HUD) oldingi belgi saqlanadi
+        item["general"] = bool(fields["general"]) if "general" in fields else bool(old.get("general", False))
+        if any(item[k] for k in POST_FIELDS) or item["task"] or not item["use_caption"] or item["general"]:
             data["posts"][str(media_id)] = item
         else:
             data["posts"].pop(str(media_id), None)
@@ -495,8 +502,9 @@ def delete_stock_item(index):
         return [dict(x) for x in data["stock"]]
 
 
-def stock_block():
-    """(AI uchun matn, raqamlarni tekshirish uchun manba). Ombor bo'sh bo'lsa ("", "")."""
+def stock_block(prices=True):
+    """(AI uchun matn, raqamlarni tekshirish uchun manba). Ombor bo'sh bo'lsa ("", "").
+    prices=False: ombordagi umumiy narxlar na matnga, na manbaga kiradi (oddiy post: har postning o'z narxi bor)."""
     stock = load()["stock"]
     if not stock:
         return "", ""
@@ -505,12 +513,16 @@ def stock_block():
         row = f"- {it.get('name')}"
         if it.get("type"):
             row += f" (turi: {it['type']})"
-        row += f" — narxi: {it['price']}" if it.get("price") else " — narxi: yozilmagan"
+        if prices:
+            row += f" — narxi: {it['price']}" if it.get("price") else " — narxi: yozilmagan"
         row += f" — razmer: {it['sizes']}" if it.get("sizes") else " — razmer yo'q (razmer aytma)"
         row += " — BOR" if it.get("in_stock", True) else " — YO'Q (tugagan)"
         rows.append(row)
-        src.append(" ".join(str(it.get(k) or "") for k in STOCK_FIELDS))
-    text = ("OMBOR (egasi kiritgan, ENG ISHONCHLI: bor-yo'qligi, narxi va razmeri faqat shu ro'yxatdan):\n"
+        src.append(" ".join(str(it.get(k) or "") for k in STOCK_FIELDS if prices or k != "price"))
+    head = ("OMBOR (egasi kiritgan, ENG ISHONCHLI: bor-yo'qligi, narxi va razmeri faqat shu ro'yxatdan):\n" if prices else
+            "OMBOR (bor-yo'qligi va razmeri uchun; OMBORDA NARX YO'Q: narxni faqat shu postning o'z FAKTLARIDAN ayt, "
+            "boshqa postning yoki umumiy narxni aytma; post narxi bo'lmasa narx to'qima, telefon bo'yicha aniqlashni ayt):\n")
+    text = (head
             + "\n".join(rows)
             + "\nOMBOR QOIDALARI: mahsulot turini adashtirma (samokat va rolikli krasofka boshqa-boshqa tovar). "
               "Razmerni faqat razmeri yozilgan mahsulotga ayt. Bir turdagi bitta model YO'Q bo'lsa, shu turdagi "
@@ -539,7 +551,7 @@ def set_task(media_id, task):
         else:
             item = data["posts"].get(str(media_id)) or {"title": "", "price": "", "info": "", "use_caption": True}
             item["task"] = task
-            if any(item.get(k) for k in POST_FIELDS) or task or not item.get("use_caption", True):
+            if any(item.get(k) for k in POST_FIELDS) or task or not item.get("use_caption", True) or item.get("general"):
                 data["posts"][str(media_id)] = item
             else:
                 data["posts"].pop(str(media_id), None)
@@ -603,11 +615,15 @@ def post_facts(post):
     if mem_text:
         lines.append(mem_text)
         sources.append(mem_src)
-    stock_text, stock_src = stock_block()
+    task = get_tasks(post.get("id")) or ""
+    general = bool(info.get("general"))
+    stock_text, stock_src = stock_block(prices=general)
     if stock_text:
         lines.append(stock_text)
         sources.append(stock_src)
-    gtext = " ".join([caption if info["use_caption"] else "", info["info"], info["title"], get_tasks(post.get("id")) or ""])
+    if info.get("task"):
+        sources.append(info["task"])       # postning o'z topshirig'idagi narx ham manba (T-0032)
+    gtext = " ".join([caption if info["use_caption"] else "", info["info"], info["title"], task])
     if GIVEAWAY_RE.search(gtext):
         lines.append("BU POST O'YIN/TANLOV POSTI: shartlari yuqoridagi opisaniya yoki ma'lumotda.")
     else:
@@ -623,7 +639,7 @@ def post_facts(post):
     has_price = bool(info["price"]) or bool(info["use_caption"] and PRICE_HINT_RE.search(caption))
     return {"lines": lines, "has_price": has_price, "source_text": "\n".join(sources),
             "title": info["title"], "manual": bool(info["title"] or info["price"] or info["info"]),
-            "task": get_tasks(post.get("id")), "survey": survey, "names": names}
+            "task": task, "general": general, "survey": survey, "names": names}
 
 
 def facts_block(facts):
@@ -697,7 +713,10 @@ def compose_dm(ai, post, comment_text):
     if ai is None or not hasattr(ai, "generate_json"):
         out["reason"] = "AI yo'q"
         return out
-    msg = f"{facts_block(facts)}\n\n<komment>{comment_text[:400]}</komment>"
+    msg = facts_block(facts)
+    if facts["task"]:
+        msg += f"\n\nEGASINING VAZIFASI:\n{facts['task']}"
+    msg += f"\n\n<komment>{comment_text[:400]}</komment>"
     try:
         res = ai.generate_json(DM_PROMPT, msg, temperature=0.4)
     except Exception as e:  # noqa: BLE001

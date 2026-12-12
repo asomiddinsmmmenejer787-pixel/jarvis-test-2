@@ -262,25 +262,40 @@ def _facts_text():
     return "\n".join(parts) or "(egasi faktlar kiritmagan)"
 
 
+def _clean_proposal(text):
+    text = re.sub(r"\s+", " ", str(text or "")).strip().strip('"«»')[:220]
+    if len(text) < 12 or bad_rule(text) or brain.POST_REF_RE.search(text):
+        return None
+    return text
+
+
 def _apply(found, src, d):
-    """AI topgan xatolarni yozadi va qoidalarni qo'shadi. Qaytaradi: qo'shilgan qoidalar."""
-    added = []
+    """AI topgan xatolarni yozadi. Qoidalar TAKLIF sifatida saqlanadi, brain lessons'ga AVTOMATIK QO'SHILMAYDI
+    (Founder 12.12, R-0044 B: Jarvis o'ziga o'zi qoida chiqarmaydi; qoidani faqat PM yoki egasi qo'shadi).
+    Qaytaradi: yangi takliflar ro'yxati."""
+    proposed = []
     now = int(time.time())
+    known = [x.get("proposal", "") for x in d["found"] if x.get("proposal")]
     for m in (found or [])[:6]:
         if not isinstance(m, dict):
             continue
         problem = str(m.get("problem") or "").strip()[:300]
-        rule = str(m.get("rule") or "").strip()
         if not problem:
             continue
-        new = add_rule(rule) if rule and len(added) < MAX_RULES_PER_PASS else None
-        d["found"].append({"t": now, "src": src, "problem": problem, "rule": new or "",
+        prop = _clean_proposal(m.get("rule")) if m.get("rule") else None
+        if prop and (any(_similar(prop, k) for k in known) or any(_similar(prop, x) for x in brain.get_lessons())):
+            prop = None
+        if prop and len(proposed) >= MAX_RULES_PER_PASS:
+            prop = None
+        d["found"].append({"t": now, "src": src, "problem": problem, "rule": "", "proposal": prop or "",
                            "example": str(m.get("example") or "")[:200]})
         d["counts"]["mistakes"] = d["counts"].get("mistakes", 0) + 1
-        if new:
-            added.append(new)
-            d["counts"]["rules"] = d["counts"].get("rules", 0) + 1
-    return added
+        if prop:
+            proposed.append(prop)
+            known.append(prop)
+            d["counts"]["proposals"] = d["counts"].get("proposals", 0) + 1
+            audit.record("selfheal", action="taklif", problem=problem, proposal=prop, src=src)
+    return proposed
 
 
 def note_fix(fix):
@@ -376,8 +391,8 @@ def review(ai, now=None, force=False):
             old.append(pr)
         rules = _apply(fresh, "review", d)
         save(d)
-    out = {"checked": len(items), "mistakes": fresh, "rules": rules}
-    audit.record("selfheal", action="review", checked=out["checked"], mistakes=len(out["mistakes"]), rules=rules)
+    out = {"checked": len(items), "mistakes": fresh, "rules": [], "proposals": rules}
+    audit.record("selfheal", action="review", checked=out["checked"], mistakes=len(out["mistakes"]), proposals=rules)
     return out
 
 
@@ -387,10 +402,9 @@ def review_text(res):
     lines = [f"🧠 O'zimni tekshirdim: {res['checked']} ta javobdan {len(res['mistakes'])} tasida xato topdim."]
     for m in res["mistakes"][:4]:
         lines.append(f"• {m.get('problem', '')}")
-    if res["rules"]:
-        lines.append("\nYangi qoidalar (darhol ishlayapti):")
-        lines += [f"🤖 {r}" for r in res["rules"]]
-        lines.append("\nNoto'g'risi bo'lsa: /qoidalar → /qoidaochir <raqam> yoki HUD'da o'chiring.")
+    if res.get("proposals"):
+        lines.append("\nTaklif qoidalar (QO'SHILMADI, faqat PM yoki egasi qo'shadi):")
+        lines += [f"💡 {r}" for r in res["proposals"]]
     return "\n".join(lines)
 
 
@@ -481,7 +495,7 @@ def daily(ai, chat, now=None, force=False):
         d = load()
         day = [x for x in d["found"] if x.get("t", 0) >= now - 86400]
     lines = [f"🌙 Kunlik o'z-o'zini tahlil{(' · ' + accounts.label()) if accounts.label() else ''}",
-             f"Bugun o'zimda {len(day)} ta xato topdim, {sum(1 for x in day if x.get('rule'))} ta yangi qoida chiqardim."]
+             f"Bugun o'zimda {len(day)} ta xato topdim, {sum(1 for x in day if x.get('proposal'))} ta qoida taklif qildim (qo'shilmadi)."]
     stat = []
     if o["edits"]:
         stat.append(f"siz {len(o['edits'])} ta javobimni tuzatdingiz")
@@ -500,7 +514,7 @@ def daily(ai, chat, now=None, force=False):
         if xs:
             lines.append(f"\n{title}:\n" + "\n".join(f"• {x}" for x in xs))
     if rules:
-        lines.append("\nYangi qoidalar (darhol ishlayapti):\n" + "\n".join(f"🤖 {r}" for r in rules))
+        lines.append("\nTaklif qoidalar (QO'SHILMADI, faqat PM yoki egasi qo'shadi):\n" + "\n".join(f"💡 {r}" for r in rules))
     text = "\n".join(lines)
     with _lock:
         d = load()
@@ -519,5 +533,7 @@ def view():
         "paused_until": d["pause_until"] if d["pause_until"] > time.time() else 0,
         "counts": d["counts"], "found": d["found"][-20:][::-1],
         "rules": [{"i": n, "text": t} for n, (_, t) in enumerate(auto_rules())],
+        "proposals": [{"t": x.get("t", 0), "text": x["proposal"], "problem": x.get("problem", "")}
+                      for x in d["found"] if x.get("proposal")][-20:][::-1],
         "report": (d["reports"][-1] if d["reports"] else None),
     }
