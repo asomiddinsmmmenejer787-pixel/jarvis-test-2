@@ -88,7 +88,7 @@ PRICE_WORD_NUM_RE = re.compile(r"(narx|цен|нарх)\w*\s*[:\-]?\s*\d", re.I)
 def has_price(text):
     """Matnda narx/raqamli summa bormi (yuborishdan oldingi oxirgi qattiq tekshiruv)."""
     t = text or ""
-    return bool(ar.PRICE_RE.search(t) or NUMBER_RE.search(t) or CURRENCY_RE.search(t)
+    return bool(ar.PRICE_RE.search(t) or ar.has_public_price(t) or NUMBER_RE.search(t) or CURRENCY_RE.search(t)
                 or PRICE_WORD_NUM_RE.search(t) or "%" in t)
 
 

@@ -72,6 +72,25 @@ TASHKENT = timezone(timedelta(hours=5))
 PRICE_RE = re.compile(
     r"\d[\d\s.,]*\s*(so['’`]?m|сум|сўм|sum|usd|\$|ming|тыс|руб)", re.IGNORECASE
 )
+# Ochiq komentda narx HECH QACHON yozilmaydi (Founder 12.12, R-0044: "narxi 3 million so'mdan boshlanadi"
+# ochiq yozilgan). PRICE_RE faqat raqam+valyutani ushlardi; bu kengroq: so'z bilan yozilgan sonlar, million/mln,
+# "narxi N" va "N dan boshlanadi". "narxini direktga yozdik" kabi narxsiz gaplar ushlanmaydi.
+_NUMWORD = (r"bir|ikki|uch|to.?rt|besh|olti|yetti|sakkiz|to.?qqiz|o.?n|yigirma|o.?ttiz|qirq|ellik|oltmish|"
+            r"yetmish|sakson|to.?qson|yuz|bir\s+yarim|yarim")
+PUBLIC_PRICE_RE = re.compile(
+    r"\d[\d\s.,]*\s*(so['’`ʻ]?m|сум|сўм|sum|usd|\$|€|ming|тыс|руб|mln|млн|mlrd|million|миллион|dollar|доллар)"
+    r"|\b(" + _NUMWORD + r")\s+(ming|million|mln|mlrd|so['’`ʻ]?m)\w*"
+    r"|\b(million|mln|mlrd|миллион|млн)\w*"
+    r"|(narx|нарх|цен)\w*\s*[:\-]?\s*\d"
+    r"|\d{3,}\s*(dan|дан)\b|\d{1,3}(?:[ .,]\d{3})+|\$|€",
+    re.IGNORECASE,
+)
+
+
+def has_public_price(text):
+    return bool(text and PUBLIC_PRICE_RE.search(text))
+
+
 COMPLAINT_RE = re.compile(
     r"kelmadi|yetib kelmadi|buzuq|nosoz|sifatsiz|qaytar|aldov|firibgar|singan|"
     r"не пришел|не пришёл|сломан|брак|обман|мошенни|не работает|верните",
@@ -291,7 +310,7 @@ def safe_reply(reply):
     low = reply.lower()
     if "#" in reply or "@" in reply or "http" in low or "www." in low:
         return ""
-    if PRICE_RE.search(reply) or "%" in reply:
+    if PRICE_RE.search(reply) or has_public_price(reply) or "%" in reply:
         return ""
     if PROFANITY_RE.search(reply):
         return ""
@@ -326,6 +345,17 @@ def dm_will_fallback(dm_text, source_text):
     """Direktga AI matni o'rniga umumiy narxsiz xabar ketadimi (matn yo'q yoki raqami faktlarda yo'q)."""
     dm_text = (dm_text or "").strip() if isinstance(dm_text, str) else ""
     return not dm_text or not catalog.numbers_ok(dm_text, source_text)
+
+
+def no_public_price(reply, recent=(), dm_price_sent=False, krasofka=False):
+    """Oxirgi himoya (R-0044 A): ochiq komment javobida narx bo'lsa, narxsiz xavfsiz javobga almashtiradi.
+    "Narxini direktga yozdik" faqat direktga haqiqatan narx ketganda (dm_price_sent); aks holda direktga taklif."""
+    if not has_public_price(reply):
+        return reply
+    pool = (SAFE_FALLBACK["price"] if dm_price_sent
+            else (krasofka_pool() if krasofka else DM_OFF_REPLIES))
+    alts = [x for x in pool if not too_similar(x, recent)] or pool
+    return random.choice(alts)
 
 
 def honest_price_claim(reply, recent=()):
@@ -1263,6 +1293,13 @@ class CommentResponder:
                         and dm_will_fallback(verdict["dm"]["text"], catalog.post_facts(post)["source_text"])):
                     # direktga narxsiz umumiy xabar ketadi: "narxini direktga yozdik" yolg'on bo'lmasin
                     verdict["reply"] = honest_price_claim(verdict["reply"], self._recent)
+                if verdict["reply"] and has_public_price(verdict["reply"]):
+                    # R-0044 A: komentda narx hech qachon ochiq yozilmaydi (kod darajasidagi oxirgi himoya)
+                    _dm_price = (dm_sends and not dm_will_fallback(
+                        verdict["dm"]["text"], catalog.post_facts(post)["source_text"]))
+                    A("price_blocked", category=verdict["category"], reply=verdict["reply"])
+                    verdict["reply"] = no_public_price(verdict["reply"], self._recent, _dm_price,
+                                                       is_krasofka(text, post.get("caption")))
                 info = {
                     "cid": cid,
                     "post": str(post.get("id") or ""),

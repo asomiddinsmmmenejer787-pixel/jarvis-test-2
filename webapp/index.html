@@ -886,12 +886,12 @@ function renderHeal(v){
   let note = v.paused_until ? `⏸ Instagram limiti: ${new Date(v.paused_until*1000).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})} gacha sekinlashtirildi.` : '';
   if (v.report && v.report.text) note = (note?note+'\n':'') + v.report.text.split('\n').slice(1,3).join(' ');
   $('#healNote').textContent = note || 'Jarvis har soatda o\'z javoblarini qayta o\'qib, xatosini topadi va o\'zi qoida chiqaradi.';
-  const rules=v.rules||[]; $('#hlRulesN').textContent = rules.length? rules.length+' ta · darhol ishlayapti' : 'hali yo\'q';
+  const rules=v.rules||[]; $('#hlRulesN').textContent = rules.length? rules.length+' ta · ishlayapti' : 'hali yo\'q';
   $('#healRules').innerHTML = rules.length ? rules.map(r=>`<div class="rule"><div>🤖 ${esc(r.text)}</div><button onclick="delHeal(${r.i})" aria-label="O'chirish">✕</button></div>`).join('')
     : '<div class="muted">Jarvis hali xato topmagan. Topsa, qoida shu yerda chiqadi va noto\'g\'risini ✕ bilan o\'chirasiz.</div>';
   const f=v.found||[]; $('#hlFoundN').textContent = f.length? 'oxirgisi '+ago(f[0].t) : 'hali yo\'q';
   const SRC={fix:'🔧 O\'zi tuzatdi',review:'🔍 Soatlik tekshiruv',daily:'🌙 Kunlik tahlil'};
-  $('#healFound').innerHTML = f.length ? f.slice(0,10).map(x=>`<div class="mist"><small>${SRC[x.src]||''} · ${ago(x.t)}</small>${esc(x.problem)}${x.example?`<small>«${esc(x.example)}»</small>`:''}${x.rule?`<small>➜ Qoida: ${esc(x.rule)}</small>`:''}${x.link?`<small><a href="${esc(x.link)}" target="_blank">postni ochish</a></small>`:''}</div>`).join('')
+  $('#healFound').innerHTML = f.length ? f.slice(0,10).map(x=>`<div class="mist"><small>${SRC[x.src]||''} · ${ago(x.t)}</small>${esc(x.problem)}${x.example?`<small>«${esc(x.example)}»</small>`:''}${x.proposal?`<small>💡 Taklif (qo'shilmagan): ${esc(x.proposal)}</small>`:''}${x.rule?`<small>➜ Qoida: ${esc(x.rule)}</small>`:''}${x.link?`<small><a href="${esc(x.link)}" target="_blank">postni ochish</a></small>`:''}</div>`).join('')
     : '<div class="muted">Hali yo\'q. Xato topilsa, nima ekani shu yerda ko\'rinadi.</div>';
 }
 async function loadHeal(){ try{ renderHeal(await api('/api/selfheal')); Brain.hit('xotira') }catch(e){} }
@@ -901,7 +901,7 @@ async function runHeal(){ const b=$('#healBtn'); if(b.disabled) return; b.disabl
     while(job.status==='running'){ await new Promise(r=>setTimeout(r,800)); job=await api('/api/job/'+job.id) }
     if(job.status==='error') throw new Error(job.error);
     const r=(job.result||{}).result||{}; renderHeal((job.result||{}).view);
-    b.textContent = !r.checked ? 'Oxirgi soatda javob yo\'q' : r.mistakes&&r.mistakes.length ? `${r.mistakes.length} ta xato topdim, ${(r.rules||[]).length} ta qoida` : `${r.checked} ta javob — xato yo'q ✅`; haptic('ok')
+    b.textContent = !r.checked ? 'Oxirgi soatda javob yo\'q' : r.mistakes&&r.mistakes.length ? `${r.mistakes.length} ta xato topdim, ${(r.proposals||[]).length} ta taklif (qo'shilmadi)` : `${r.checked} ta javob — xato yo'q ✅`; haptic('ok')
   }catch(e){ b.textContent='Xato: '+e.message; haptic('err') }
   finally{ Brain.busy=false; setTimeout(()=>{ b.disabled=false; b.textContent='Hozir o\'zingni tekshir' },4000) } }
 
