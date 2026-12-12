@@ -250,15 +250,36 @@ def delete_auto(n):
     return brain.delete_lesson(autos[n][0])
 
 
-def _facts_text():
+def _facts_text(posts=None):
+    """Tekshiruvchi uchun faktlar. posts: {post_id: izoh} — shu postlarning o'z faktlari (narx, topshiriq, ma'lumot)
+    catalog.post_facts orqali qo'shiladi (T-0032 qoidasi: har postning o'z narxi; ombor narxi faqat umumiy
+    obzor postlarida). posts=None (kunlik tahlil: post noma'lum): eski xatti-harakat + izoh."""
     parts = []
     shop = catalog.load().get("shop", {})
     for k in catalog.SHOP_FIELDS:
         if shop.get(k):
             parts.append(f"Do'kon — {catalog.SHOP_LABELS[k]}: {shop[k]}")
     mem, _ = catalog.memory_block()
-    stock, _ = catalog.stock_block()
+    stock, _ = catalog.stock_block(prices=posts is None)
     parts += [x for x in (mem, stock) if x]
+    if posts is None:
+        parts.append("ESLATMA: har postning o'z narxi bor (egasi post bo'yicha kiritgan); yuqorida ko'rinmagan "
+                     "narx xato degani emas.")
+    else:
+        for pid, cap in list(posts.items())[:12]:
+            try:
+                f = catalog.post_facts({"id": pid, "caption": cap})
+            except Exception:  # noqa: BLE001
+                continue
+            info = catalog.get_post_info(pid)
+            lines = [x for x in f["lines"] if x.startswith(("Mahsulot:", "Narx", "Qo'shimcha"))]
+            if f.get("task"):
+                lines.append(f"Post topshirig'i (narx shu yerda bo'lishi mumkin): {f['task']}")
+            if info.get("general"):
+                st, _ = catalog.stock_block(prices=True)
+                lines.append("UMUMIY OBZOR POSTI: ombor narxlari shu postda to'g'ri.\n" + st)
+            if lines:
+                parts.append(f"POST [{pid}] FAKTLARI (shu postdagi javoblar uchun ENG ISHONCHLI):\n" + "\n".join(lines))
     return "\n".join(parts) or "(egasi faktlar kiritmagan)"
 
 
@@ -326,7 +347,9 @@ EGASINING DOIMIY QARORLARI (bular XATO EMAS, ularni xato deb yozma va ularga zid
 Faqat ANIQ xatolarni top:
 - javob robotga o'xshaydi, qolip, sovuq yoki bir xil gap takrorlangan;
 - mijoz savoliga javob berilmagan, gap aylantirilgan ("videoda bor" kabi);
-- FAKTLARda yo'q narx, chegirma, sovg'a yoki va'da aytilgan; narx FAKTLARdagidan farq qiladi;
+- FAKTLARda yo'q narx, chegirma, sovg'a yoki va'da aytilgan; narx FAKTLARdagidan farq qiladi
+  (har javob o'z postining "POST [id] FAKTLARI"ga qarab tekshiriladi: post narxi/topshirig'idagi narx TO'G'RI;
+  ombor narxi faqat "UMUMIY OBZOR" postida);
 - javob POST mavzusiga mos emas: post opisaniyasida boshqa narsa (masalan "komentga ismingizni yozing, video
   tayyorlab beramiz") turibdi, Jarvis esa samokat yoki boshqa tovar narxini aytgan;
 - boshqa mahsulot haqida gapirilgan, haddan uzun, noo'rin hazil yoki qo'pol ohang.
@@ -338,19 +361,29 @@ JSON: {"mistakes":[{"n":1,"problem":"qisqa tavsif","example":"Jarvis javobidan p
 """.strip()
 
 
-def _recent_replies(since, limit=25):
+def _recent_replies(since, limit=25, posts=None):
+    """posts: berilsa (dict) — javoblar tegishli postlar {post_id: izoh} shu yerga to'ldiriladi."""
     acc = accounts.current()
     out = []
-    for x in audit.recent(1500, kinds=("comment", "dm")):
+    rows = audit.recent(1500, kinds=("comment", "dm"))
+    by_cid = {x.get("cid"): x.get("post") for x in rows if x.get("k") == "comment" and x.get("cid") and x.get("post")}
+    for x in rows:
         if x.get("t", 0) < since or x.get("acc", accounts.MAIN) != acc:
             continue
         if x.get("k") == "comment" and x.get("action") in SENT_ACTIONS and x.get("reply"):
             cap = f"POST: «{x['cap']}»\n" if x.get("cap") else ""
+            if posts is not None and x.get("post"):
+                posts[str(x["post"])] = x.get("cap") or ""
+                cap = f"POST [{x['post']}]: «{x.get('cap', '')}»\n"
             out.append(f"{cap}KOMMENT ({x.get('category', '')}) @{x.get('user', '')}: «{x.get('text', '')}»\n"
                        f"JARVIS: «{x.get('reply')}»")
         elif x.get("k") == "dm" and x.get("type") in ("dm_sent", "chat_sent") and x.get("text"):
             asked = x.get("message") or x.get("comment") or ""
-            out.append(f"DIREKT @{x.get('username', '')}: «{asked}»\nJARVIS: «{x.get('text')}»")
+            pid = by_cid.get(x.get("cid"))
+            ptag = f"[POST {pid}] " if pid and posts is not None else ""
+            if pid and posts is not None:
+                posts.setdefault(str(pid), "")
+            out.append(f"{ptag}DIREKT @{x.get('username', '')}: «{asked}»\nJARVIS: «{x.get('text')}»")
     return out[-limit:]
 
 
@@ -367,11 +400,12 @@ def review(ai, now=None, force=False):
     purged = purge_bad_rules()
     if purged:
         audit.record("selfheal", action="purge", rules=purged)
-    items = _recent_replies(since)
+    posts = {}
+    items = _recent_replies(since, posts=posts)
     if not items:
         return {"checked": 0, "mistakes": [], "rules": []}
     lessons = "\n".join(f"- {x}" for x in brain.get_lessons()) or "(yo'q)"
-    msg = (f"FAKTLAR:\n{_facts_text()}\n\nHOZIRGI QOIDALAR:\n{lessons}\n\nOXIRGI JAVOBLAR:\n"
+    msg = (f"FAKTLAR:\n{_facts_text(posts)}\n\nHOZIRGI QOIDALAR:\n{lessons}\n\nOXIRGI JAVOBLAR:\n"
            + "\n\n".join(f"{i}. {t}" for i, t in enumerate(items, 1)))
     res = ai.generate_json(REVIEW_PROMPT, msg[:14000], temperature=0.2)
     found = (res or {}).get("mistakes") if isinstance(res, dict) else None
