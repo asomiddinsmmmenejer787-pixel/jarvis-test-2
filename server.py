@@ -1,5 +1,5 @@
 """Shifrlangan saytni xotirada ochib beradi va javobni Telegramga yuboradi."""
-import io, json, os, threading, time, urllib.request, zipfile
+import hashlib, io, json, os, threading, time, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cryptography.fernet import Fernet
@@ -8,7 +8,9 @@ SLUG = "/" + os.environ["SITE_SLUG"].strip("/")
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site.enc"), "rb") as f:
     z = zipfile.ZipFile(io.BytesIO(Fernet(os.environ["SITE_KEY"].encode()).decrypt(f.read())))
 FILES = {n: z.read(n) for n in z.namelist()}
-TYPES = {"html": "text/html; charset=utf-8", "jpg": "image/jpeg"}
+TAGS = {n: '"%s"' % hashlib.sha256(b).hexdigest()[:16] for n, b in FILES.items()}
+TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8", "jpg": "image/jpeg",
+         "webp": "image/webp", "mp3": "audio/mpeg", "woff2": "font/woff2"}
 TEXT = {"sinov": "Sinov xabari: saytdagi javob shu yerga keladi.", "ha": "❤️ Nafosat «Ha» ni bosdi. Xat ochildi.", "yoq": "Nafosat «Yo‘q» ni bosdi."}
 lock, sent = threading.Lock(), []
 
@@ -45,7 +47,10 @@ class H(BaseHTTPRequestHandler):
         name = p[len(SLUG) + 1:] or "index.html" if p.startswith(SLUG + "/") else None
         if name not in FILES:
             return self.out(404)
-        self.out(200, FILES[name], TYPES[name.rsplit(".", 1)[-1]], [("Cache-Control", "no-cache")])
+        head = [("Cache-Control", "no-cache"), ("ETag", TAGS[name])]
+        if self.headers.get("If-None-Match") == TAGS[name]:
+            return self.out(304, extra=head)
+        self.out(200, FILES[name], TYPES[name.rsplit(".", 1)[-1]], head)
 
     do_HEAD = do_GET
 
