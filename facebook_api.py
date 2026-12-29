@@ -140,6 +140,8 @@ def _error_from(body, status):
 
 
 def _request(method, endpoint, params=None, data=None):
+    if config.UYQU:
+        raise FacebookError(config.UYQU_XABARI)
     token = _token()
     if not token:
         raise FacebookError("FACEBOOK_PAGE_TOKEN o'rnatilmagan", fatal=True)

@@ -297,6 +297,8 @@ def disconnect():
 # ---------- so'rov ----------
 
 def _request(method, path, op, params=None, body=None, oauth=False):
+    if config.UYQU:
+        raise YouTubeError(config.UYQU_XABARI)
     params = dict(params or {})
     headers = {}
     if oauth:

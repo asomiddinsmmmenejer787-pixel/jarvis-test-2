@@ -1977,11 +1977,12 @@ async def post_init(app):
             logger.info("Mini ilova menyu tugmasi o'rnatildi.")
         except Exception:
             logger.exception("Mini ilova tugmasini o'rnatib bo'lmadi.")
-    app.bot_data["instagram_task"] = asyncio.create_task(instagram_loop(app))
-    app.bot_data["facebook_task"] = asyncio.create_task(facebook_loop(app))
-
-
-    app.bot_data["youtube_comments_task"] = asyncio.create_task(youtube_comments_loop(app))
+    if config.UYQU:
+        logger.info("UYQU rejimi: Instagram, Facebook va YouTube sikllari ishga tushirilmadi.")
+    else:
+        app.bot_data["instagram_task"] = asyncio.create_task(instagram_loop(app))
+        app.bot_data["facebook_task"] = asyncio.create_task(facebook_loop(app))
+        app.bot_data["youtube_comments_task"] = asyncio.create_task(youtube_comments_loop(app))
     # Blogerlar boti (Creator Rewards) — CREATOR_BOT_TOKEN bo'lsa ishga tushadi, aks holda hech narsa qilmaydi
     try:
         app.bot_data["creator_app"] = await creator_bot.start_bot(creator_admin_ids)

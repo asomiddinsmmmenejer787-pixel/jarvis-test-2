@@ -221,6 +221,8 @@ def set_token(new_token):
 # ---------- so'rov yuborish ----------
 
 def _request(method, path, params=None, data=None):
+    if config.UYQU:
+        raise InstagramError(config.UYQU_XABARI)
     token = get_token()
     if not token:
         raise InstagramError(

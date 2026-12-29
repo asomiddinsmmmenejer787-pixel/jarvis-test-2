@@ -29,6 +29,11 @@ AI_PROVIDER = os.environ.get("AI_PROVIDER", "mock").lower()
 # Railway'da Volume ulab, DATA_DIR=/data qilsangiz, deploy'dan keyin ham o'chmaydi.
 DATA_DIR = os.environ.get("DATA_DIR", "").strip() or os.path.join(os.path.dirname(__file__), "data")
 
+# Uyqu rejimi: JARVIS_UYQU=1 bo'lsa Instagram, YouTube va Facebook bilan aloqa uziladi
+# (fon sikllari ishga tushmaydi, API so'rovlari yuborilmaydi). Telegram bot ishlayveradi.
+UYQU = os.environ.get("JARVIS_UYQU", "").strip().lower() in ("1", "on", "ha", "true")
+UYQU_XABARI = "Jarvis uyqu rejimida: Instagram, YouTube va Facebook uzilgan."
+
 # Xotira fayli qayerda saqlanadi
 MEMORY_DIR = os.path.join(DATA_DIR, "memory")
 
