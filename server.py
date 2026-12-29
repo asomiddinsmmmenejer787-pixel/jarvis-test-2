@@ -9,7 +9,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site.enc"), 
     z = zipfile.ZipFile(io.BytesIO(Fernet(os.environ["SITE_KEY"].encode()).decrypt(f.read())))
 FILES = {n: z.read(n) for n in z.namelist()}
 TYPES = {"html": "text/html; charset=utf-8", "jpg": "image/jpeg"}
-TEXT = {"ha": "❤️ Nafosat «Ha» ni bosdi. Xat ochildi.", "yoq": "Nafosat «Yo‘q» ni bosdi."}
+TEXT = {"sinov": "Sinov xabari: saytdagi javob shu yerga keladi.", "ha": "❤️ Nafosat «Ha» ni bosdi. Xat ochildi.", "yoq": "Nafosat «Yo‘q» ni bosdi."}
 lock, sent = threading.Lock(), []
 
 
@@ -78,4 +78,8 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("Tayyor:", len(FILES), "fayl", flush=True)
+    try:
+        print("SINOV:", telegram(TEXT["sinov"]), flush=True)
+    except Exception as e:
+        print("SINOV XATO:", type(e).__name__, getattr(e, "code", ""), flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
