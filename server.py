@@ -10,7 +10,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "site.enc"), 
 FILES = {n: z.read(n) for n in z.namelist()}
 TAGS = {n: '"%s"' % hashlib.sha256(b).hexdigest()[:16] for n, b in FILES.items()}
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8", "jpg": "image/jpeg",
-         "webp": "image/webp", "mp3": "audio/mpeg", "woff2": "font/woff2"}
+         "webp": "image/webp", "mp3": "audio/mpeg", "woff2": "font/woff2", "txt": "text/plain; charset=utf-8"}
 TEXT = {"sinov": "Sinov xabari: saytdagi javob shu yerga keladi.", "ha": "❤️ Nafosat «Ha» ni bosdi. Xat ochildi.", "yoq": "Nafosat «Yo‘q» ni bosdi."}
 lock, sent = threading.Lock(), []
 
