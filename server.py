@@ -78,8 +78,4 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("Tayyor:", len(FILES), "fayl", flush=True)
-    try:
-        print("SINOV:", telegram(TEXT["sinov"]), flush=True)
-    except Exception as e:
-        print("SINOV XATO:", type(e).__name__, getattr(e, "code", ""), flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
